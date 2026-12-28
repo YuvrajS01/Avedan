@@ -1,6 +1,7 @@
 import type { FileSizeRange } from '../domain/requirements/types'
 import { ProcessingError } from './errors'
 import { encodeCanvas, type OutputFormat } from './encode'
+import { withDensity } from './density'
 import { resizeToCanvas } from './resize'
 import type { CanvasLike, DrawableSource } from './crop'
 
@@ -73,7 +74,7 @@ function smaller(a: Candidate, b: Candidate | null): Candidate {
  *
  * - `maxBytes`: never exceed; maximize quality under the limit.
  * - `targetBytes`: stay under the target with maximum quality.
- * - `minBytes`: reject results below the minimum rather than padding.
+ * - `minBytes`: raise quality up to 1 to reach it; never pad the file.
  * - `allowedScales`: dimension reductions tried in order, only when the
  *   requirements permit changing dimensions.
  */
@@ -136,7 +137,27 @@ export async function optimizeEncoding(
       if (minBytes === undefined || top.sizeBytes >= minBytes) {
         return { ...top, attempts, outcome: 'ok' }
       }
-      return { ...top, attempts, outcome: 'too-small' }
+      // The normal ceiling is below the required minimum: spend the spare
+      // bytes on real image quality instead of padding the file.
+      const richest = await measure(encodeAt, 1, scale)
+      attempts += 1
+      let low = maxQuality
+      let high = 1
+      let best = top
+      let probe = richest
+      for (let step = 0; ; step++) {
+        if (probe.sizeBytes <= upperBound) {
+          if (probe.sizeBytes > best.sizeBytes) best = probe
+          if (probe.sizeBytes >= minBytes) return { ...probe, attempts, outcome: 'ok' }
+          low = probe.quality
+        } else {
+          high = probe.quality
+        }
+        if (low >= high || step >= maxSteps) break
+        probe = await measure(encodeAt, (low + high) / 2, scale)
+        attempts += 1
+      }
+      return { ...best, attempts, outcome: 'too-small' }
     }
 
     const bottom = await measure(encodeAt, minQuality, scale)
@@ -186,15 +207,24 @@ export type EncodableCanvas = DrawableSource & CanvasLike & {
 export function createCanvasEncoder(
   canvas: EncodableCanvas,
   format: OutputFormat,
+  /** Print density recorded in the file; counted in the measured size. */
+  dpi?: number,
 ): EncodeAt {
+  let scaled: { scale: number; canvas: EncodableCanvas } = { scale: 1, canvas }
   return async (quality: number, scale: number) => {
-    if (scale === 1) {
-      return encodeCanvas(canvas, format, quality)
+    if (scale !== scaled.scale) {
+      scaled = {
+        scale,
+        canvas:
+          scale === 1
+            ? canvas
+            : (resizeToCanvas(canvas, {
+                width: Math.max(1, Math.round(canvas.width * scale)),
+                height: Math.max(1, Math.round(canvas.height * scale)),
+              }) as EncodableCanvas),
+      }
     }
-    const resized = resizeToCanvas(canvas, {
-      width: Math.max(1, Math.round(canvas.width * scale)),
-      height: Math.max(1, Math.round(canvas.height * scale)),
-    })
-    return encodeCanvas(resized as EncodableCanvas, format, quality)
+    const blob = await encodeCanvas(scaled.canvas, format, quality)
+    return dpi === undefined ? blob : withDensity(blob, format, dpi)
   }
 }

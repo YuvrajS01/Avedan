@@ -48,7 +48,7 @@ beforeEach(() => {
 describe('ThumbView flow', () => {
   it('offers upload with the target summary', () => {
     render(<ThumbView />)
-    expect(screen.getByRole('button', { name: /choose file/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /upload thumb impression/i })).toBeInTheDocument()
     expect(screen.getByText(/Target:/i)).toHaveTextContent('240 × 240 px · JPEG · ≤ 30 KB')
   })
 

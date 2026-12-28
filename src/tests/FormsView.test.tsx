@@ -9,9 +9,14 @@ describe('FormsView', () => {
     render(<FormsView />)
     expect(screen.getByText(FORM_PRESETS[0].name)).toBeInTheDocument()
     expect(screen.getAllByText(/Example Authority|Example University|Example Recruitment Board/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/^Verified$/i).length).toBeGreaterThan(0)
-    expect(screen.getByText('Needs re-verification')).toBeInTheDocument()
-    expect(screen.getAllByText(/official source/i).length).toBeGreaterThan(0)
+  })
+
+  it('never presents illustrative presets as verified (D058)', () => {
+    render(<FormsView />)
+    const examples = FORM_PRESETS.filter((preset) => preset.illustrative)
+    expect(screen.getAllByText('Example only')).toHaveLength(examples.length)
+    expect(screen.queryByText(/^Verified$/i)).toBeNull()
+    expect(screen.queryByRole('link', { name: /official source/i })).toBeNull()
   })
 
   it('never claims official acceptance', () => {
@@ -33,7 +38,7 @@ describe('FormsView', () => {
   it('navigates to the photo flow with the selected preset', async () => {
     const user = userEvent.setup()
     render(<FormsView />)
-    await user.click(screen.getByText(FORM_PRESETS[0].name))
+    await user.click(screen.getAllByRole('button', { name: /prepare photo/i })[0])
     expect(window.location.hash).toBe(`#/photo?preset=${FORM_PRESETS[0].id}`)
   })
 })

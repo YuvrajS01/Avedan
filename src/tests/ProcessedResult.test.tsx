@@ -20,15 +20,39 @@ function fakeAsset(overrides: Partial<ProcessedAsset> = {}): ProcessedAsset {
   }
 }
 
+describe('ProcessedResult headline', () => {
+  it('does not call a file ready when a check needs attention', () => {
+    render(
+      <ProcessedResult
+        result={fakeAsset({
+          outcome: 'too-large',
+          validation: {
+            status: 'attention',
+            checks: [{ id: 'file-size-max', label: '60 KB — limit 50 KB', status: 'attention' }],
+          },
+        })}
+        summary="≤ 50 KB"
+        noun="photo"
+        onReset={() => {}}
+      />,
+    )
+    expect(screen.queryByText(/is ready/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /needs a check/i })).toBeInTheDocument()
+  })
+})
+
 describe('ProcessedResult preset-aware (T023)', () => {
   it('renders without preset banner when no preset given', () => {
     render(<ProcessedResult result={fakeAsset()} summary="350 × 450 px · JPEG · ≤ 50 KB" noun="photo" onReset={() => {}} />)
-    expect(screen.queryByText(/Validated against/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Checked against/i)).not.toBeInTheDocument()
     expect(screen.getByText(/Technical checks passed does not guarantee acceptance/i)).toBeInTheDocument()
   })
 
   it('renders preset banner when preset provided', () => {
-    const preset = FORM_PRESETS.find((preset) => preset.thumbImpression)!
+    const preset = {
+      ...FORM_PRESETS.find((preset) => preset.thumbImpression)!,
+      illustrative: false,
+    }
     render(
       <ProcessedResult
         result={fakeAsset()}
@@ -38,7 +62,7 @@ describe('ProcessedResult preset-aware (T023)', () => {
         preset={preset}
       />,
     )
-    expect(screen.getByText(/Validated against/i)).toBeInTheDocument()
+    expect(screen.getByText(/Checked against/i)).toBeInTheDocument()
     expect(screen.getByText(preset.name)).toBeInTheDocument()
     expect(screen.getByText(/always confirm against the official source/i)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /official source/i })).toHaveAttribute('href', preset.sourceUrl)

@@ -9,16 +9,18 @@
  * Reference: PKWARE APPNOTE 6.3.9, but only the required fields.
  */
 
-function crc32(data: Uint8Array): number {
-  // Precomputed table for speed (standard polynomial 0xEDB88320).
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i++) {
-    let c = i
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    table[i] = c
-  }
+// Precomputed table (standard polynomial 0xEDB88320).
+const CRC_TABLE = new Uint32Array(256)
+for (let i = 0; i < 256; i++) {
+  let c = i
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  CRC_TABLE[i] = c
+}
+
+/** Standard CRC-32, as used by both ZIP entries and PNG chunks. */
+export function crc32(data: Uint8Array): number {
   let crc = 0 ^ -1
-  for (let i = 0; i < data.length; i++) crc = (crc >>> 8) ^ table[(crc ^ data[i]) & 0xff]
+  for (let i = 0; i < data.length; i++) crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ data[i]) & 0xff]
   return (crc ^ -1) >>> 0
 }
 

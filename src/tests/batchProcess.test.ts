@@ -3,7 +3,8 @@ import { processBatchPhotos, processSinglePhoto } from '../features/batch/batchP
 import { decodeImage } from '../processing/decode'
 import type { ProcessedAsset } from '../domain/jobs/result'
 
-vi.mock('../processing/decode', () => ({
+vi.mock('../processing/decode', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../processing/decode')>()),
   decodeImage: vi.fn(),
 }))
 
@@ -69,6 +70,27 @@ describe('processSinglePhoto (T026)', () => {
     const call = mockedProcess.mock.calls[0][0] as { cropRect: { width: number; height: number } }
     expect(call.cropRect.width / call.cropRect.height).toBeCloseTo(3 / 4, 2)
     expect(asset.fileName).toBe('photo.jpg-avedan.jpg')
+  })
+
+  it('crops to the exact pixel shape when it disagrees with the nominal ratio', async () => {
+    const file = new File(['x'], 'photo.jpg', { type: 'image/jpeg' })
+    await processSinglePhoto(file, {
+      id: 't',
+      label: 'T',
+      dimensions: { width: 200, height: 260 },
+      aspectRatio: 3 / 4,
+    })
+    const { cropRect } = mockedProcess.mock.calls[0][0] as { cropRect: { width: number; height: number } }
+    expect(cropRect.width / cropRect.height).toBeCloseTo(200 / 260, 2)
+  })
+
+  it('frees decoded pixels even when processing fails', async () => {
+    const close = vi.fn()
+    mockedDecode.mockResolvedValue({ width: 10, height: 10, close } as never)
+    mockedProcess.mockRejectedValue(new Error('nope'))
+    const file = new File(['x'], 'photo.jpg', { type: 'image/jpeg' })
+    await expect(processSinglePhoto(file, { id: 't', label: 'T' })).rejects.toThrow('nope')
+    expect(close).toHaveBeenCalledTimes(1)
   })
 
   it('uses full image when no aspectRatio is set', async () => {
@@ -160,5 +182,21 @@ describe('processBatchPhotos (T026)', () => {
     expect(progress.length).toBe(4)
     expect(progress[0]).toContain('processing:0/2')
     expect(progress[1]).toContain('done:0/2')
+  })
+
+  it('stops before the next file when aborted', async () => {
+    const { processBatch } = await import('../features/batch/batchProcess')
+    const controller = new AbortController()
+    const files = ['a.jpg', 'b.jpg', 'c.jpg'].map((n) => new File(['x'], n, { type: 'image/jpeg' }))
+    const results = await processBatch(
+      files,
+      'photo',
+      { id: 't', label: 'T' },
+      (_, __, item) => {
+        if (item.status === 'done') controller.abort()
+      },
+      controller.signal,
+    )
+    expect(results.map((item) => item.status)).toEqual(['done', 'queued', 'queued'])
   })
 })

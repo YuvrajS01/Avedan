@@ -34,8 +34,9 @@ function ratioToLabel(ratio: number): string {
   return ratio.toFixed(2)
 }
 
+/** One decimal when needed, so 50.4 KB never reads as "50 KB — limit 50 KB". */
 function kb(bytes: number): string {
-  return `${Math.round(bytes / 1024)} KB`
+  return `${Number((bytes / 1024).toFixed(1))} KB`
 }
 
 /**

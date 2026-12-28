@@ -177,7 +177,7 @@ describe('trimToCanvas', () => {
     return {
       width,
       height,
-      getContext: () => ({ drawImage: vi.fn() }),
+      getContext: () => ({ drawImage: vi.fn(), fillRect: vi.fn() }),
     } as never
   }
 })

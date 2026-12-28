@@ -14,6 +14,8 @@ export interface ProcessedAsset {
   sizeBytes: number
   quality: number
   outcome: AssetOutcome
+  /** Print density written into the file, when one was requested. */
+  dpi?: number
   validation: ValidationResult
   /** Optional advisory hints; absent when assessment is unavailable. */
   advisory?: QualityCheck[]

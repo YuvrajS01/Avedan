@@ -1,5 +1,8 @@
 import { cropToCanvas, defaultCanvasFactory, type CanvasFactory, type CanvasLike, type DrawableSource } from './crop'
 import { ProcessingError } from './errors'
+import { flattenToWhite } from './flatten'
+import { analyzeInk, inkBoundsFromAnalysis, whitenPaper, type InkAnalysisOptions } from './ink'
+import { resizeToCanvas } from './resize'
 
 export interface TrimOptions {
   /** Luminance (0–255) at or below which a pixel counts as ink. */
@@ -52,34 +55,71 @@ export function computeInkBounds(
   return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
 }
 
+/** Longest side analysed; beyond this extra pixels only cost memory. */
+const MAX_INK_SIDE = 3000
+
+export interface PrepareInkOptions extends InkAnalysisOptions {
+  /** Turn the paper pure white, keeping the ink colour. */
+  cleanPaper?: boolean
+}
+
 /**
- * Render `source` and crop away empty margins around the ink.
+ * Render `source` over white and crop away the empty paper around the ink.
+ * Works for flat digital images as well as unevenly lit photos of paper.
  * Throws `invalid-input` when no content is found (empty signature).
  */
 export function trimToCanvas(
   source: DrawableSource,
   createCanvas: CanvasFactory = defaultCanvasFactory,
-  options: TrimOptions = {},
+  options: PrepareInkOptions = {},
 ): CanvasLike {
-  const work = createCanvas(source.width, source.height)
+  const longest = Math.max(source.width, source.height)
+  const input =
+    longest > MAX_INK_SIDE
+      ? (resizeToCanvas(
+          source,
+          {
+            width: Math.max(1, Math.round((source.width * MAX_INK_SIDE) / longest)),
+            height: Math.max(1, Math.round((source.height * MAX_INK_SIDE) / longest)),
+          },
+          createCanvas,
+        ) as unknown as DrawableSource)
+      : source
+  const { width, height } = input
+
+  const work = flattenToWhite(input, createCanvas)
   const ctx = work.getContext('2d')
-  if (!ctx) {
-    throw new ProcessingError('canvas-unavailable', 'A 2D drawing context could not be created.')
-  }
-  if (typeof ctx.getImageData !== 'function') {
+  if (!ctx || typeof ctx.getImageData !== 'function') {
     throw new ProcessingError('canvas-unavailable', 'Pixel data could not be read.')
   }
 
-  ctx.drawImage(source, 0, 0)
-  const image = ctx.getImageData(0, 0, source.width, source.height)
-  const bounds = computeInkBounds(image.data, source.width, source.height, options)
+  const image = ctx.getImageData(0, 0, width, height)
+  const analysis = analyzeInk(image.data, width, height, options)
+  // Without visible paper there is nothing to compare against; fall back to
+  // the absolute threshold only for images that are dark overall.
+  const bounds = analysis
+    ? inkBoundsFromAnalysis(analysis, width, height)
+    : isDarkImage(image.data)
+      ? computeInkBounds(image.data, width, height)
+      : null
 
   if (!bounds) {
     throw new ProcessingError(
       'invalid-input',
-      'No signature content was found. Draw or upload a signature with visible ink.',
+      'No signature content was found. Draw or upload an image with clearly visible ink.',
     )
   }
 
+  if (options.cleanPaper && analysis && typeof ctx.putImageData === 'function') {
+    whitenPaper(image.data, width, height, analysis)
+    ctx.putImageData(image, 0, 0)
+  }
+
   return cropToCanvas(work as unknown as DrawableSource, bounds, createCanvas)
+}
+
+function isDarkImage(pixels: Uint8ClampedArray): boolean {
+  let sum = 0
+  for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2]
+  return pixels.length > 0 && sum / ((pixels.length / 4) * 3) < 90
 }

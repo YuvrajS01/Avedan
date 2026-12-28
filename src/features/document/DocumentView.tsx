@@ -1,175 +1,77 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  PHOTO_PROFILES,
-  PROFILE_NOTE,
-  describeRequirements,
-  findProfile,
-} from '../../domain/requirements/profiles'
-import { findFormPreset, requirementsFromPreset } from '../../domain/presets/registry'
-import type { ImageRequirements } from '../../domain/requirements/types'
+import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useHashRoute } from '../../hooks/useHashRoute'
-import { loadPhotoSource, type LoadedPhoto } from '../photo/processPhoto'
-import { dimensionsFromPhysical } from '../../processing/geometry'
+import { useRequirements } from '../../hooks/useRequirements'
+import { useSessionAssets } from '../../hooks/useSessionAssets'
+import { useStepFocus } from '../../hooks/useStepFocus'
+import { DropZone } from '../../components/DropZone'
+import { BusyNote, ErrorNote } from '../../components/Notices'
 import { ProcessedResult } from '../../components/ProcessedResult'
-import { releaseSessionAssets } from '../../utils/session'
-import { defaultQuadForImage, clampQuad, type Quad } from '../../processing/perspective'
+import { RequirementsPanel } from '../../components/RequirementsPanel'
+import type { ProcessedAsset } from '../../domain/jobs/result'
+import {
+  clampQuad,
+  defaultQuadForImage,
+  estimateQuadSize,
+  type Point,
+  type Quad,
+} from '../../processing/perspective'
+import { loadPhotoSource, revokeObjectUrl, type LoadedPhoto } from '../photo/processPhoto'
 import { processDocument } from './processDocument'
 
 type Step = 'intake' | 'adjust' | 'result'
 
-interface CustomSettings {
-  width: string
-  height: string
-  minKb: string
-  maxKb: string
-  format: ImageRequirements['format']
-  physWidth: string
-  physHeight: string
-  unit: 'mm' | 'cm'
-  dpi: string
+const CORNERS: Array<{ key: keyof Quad; label: string }> = [
+  { key: 'tl', label: 'Top left corner' },
+  { key: 'tr', label: 'Top right corner' },
+  { key: 'br', label: 'Bottom right corner' },
+  { key: 'bl', label: 'Bottom left corner' },
+]
+
+const NUDGE: Record<string, Point> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
 }
 
-const DEFAULT_CUSTOM: CustomSettings = {
-  width: '800',
-  height: '1100',
-  minKb: '',
-  maxKb: '',
-  format: 'jpeg',
-  physWidth: '',
-  physHeight: '',
-  unit: 'mm',
-  dpi: '300',
-}
-
-function toPositiveInt(value: string): number | undefined {
-  const parsed = Number(value)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
-}
-
-function profileFromCustom(custom: CustomSettings): ImageRequirements {
-  const width = toPositiveInt(custom.width)
-  const height = toPositiveInt(custom.height)
-  const dimensions =
-    width !== undefined && height !== undefined ? { width, height } : undefined
-  const maxBytes = toPositiveInt(custom.maxKb)
-  const minBytes = toPositiveInt(custom.minKb)
-  const fileSize =
-    minBytes !== undefined || maxBytes !== undefined
-      ? {
-          ...(minBytes !== undefined ? { minBytes: minBytes * 1024 } : {}),
-          ...(maxBytes !== undefined ? { maxBytes: maxBytes * 1024 } : {}),
-        }
-      : undefined
-  return {
-    id: 'manual',
-    label: 'Manual',
-    dimensions,
-    aspectRatio: width !== undefined && height !== undefined ? width / height : 800 / 1100,
-    format: custom.format,
-    fileSize,
-  }
-}
+/** Relative shape difference above which the output would look squashed. */
+const SHAPE_TOLERANCE = 0.15
 
 export function DocumentView() {
   const { presetId, navigate } = useHashRoute()
+  const requirements = useRequirements('document', presetId)
+  const { profile, summary, preset, issues } = requirements
   const [step, setStep] = useState<Step>('intake')
-  const [custom, setCustom] = useState<CustomSettings>(DEFAULT_CUSTOM)
-  const [presetSelect, setPresetSelect] = useState('')
-  const [manualEdited, setManualEdited] = useState(false)
   const [loaded, setLoaded] = useState<LoadedPhoto | null>(null)
   const [quad, setQuad] = useState<Quad | null>(null)
-  const [dragging, setDragging] = useState<keyof Quad | null>(null)
-  const [result, setResult] = useState<import('../../domain/jobs/result').ProcessedAsset | null>(null)
+  const [result, setResult] = useState<ProcessedAsset | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
   const imageRef = useRef<HTMLImageElement>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
-
-  const loadedRef = useRef<LoadedPhoto | null>(null)
-  const resultRef = useRef<import('../../domain/jobs/result').ProcessedAsset | null>(null)
-  loadedRef.current = loaded
-  resultRef.current = result
-
-  const activePreset = useMemo(() => findFormPreset(presetId), [presetId])
-  const presetProfile = useMemo(
-    () => (activePreset ? requirementsFromPreset(activePreset, 'photo') : undefined),
-    [activePreset],
-  )
-  const profile = useMemo(
-    () => (presetProfile && !manualEdited ? presetProfile : profileFromCustom(custom)),
-    [presetProfile, manualEdited, custom],
-  )
-  const summary = describeRequirements(profile)
-
-  const updateCustom = useCallback((patch: Partial<CustomSettings>) => {
-    setManualEdited(true)
-    setCustom((current) => ({ ...current, ...patch }))
-  }, [])
-
-  const physical = useMemo(() => {
-    const w = Number(custom.physWidth)
-    const h = Number(custom.physHeight)
-    const dpi = Number(custom.dpi)
-    if (!Number.isFinite(w) || !Number.isFinite(h) || !Number.isFinite(dpi)) return null
-    if (w <= 0 || h <= 0 || dpi <= 0) return null
-    const mmPerUnit = custom.unit === 'cm' ? 10 : 1
-    try {
-      return dimensionsFromPhysical({ widthMm: w * mmPerUnit, heightMm: h * mmPerUnit }, dpi)
-    } catch {
-      return null
-    }
-  }, [custom.physWidth, custom.physHeight, custom.unit, custom.dpi])
-
-  useEffect(() => {
-    if (!physical) return
-    setCustom((current) =>
-      current.width === String(physical.width) && current.height === String(physical.height)
-        ? current
-        : { ...current, width: String(physical.width), height: String(physical.height) },
-    )
-  }, [physical])
-
-  useEffect(() => {
-    if (!presetProfile) return
-    setManualEdited(false)
-    const physMm = presetProfile.physicalSizeMm
-    const dpi = toPositiveInt(String(presetProfile.dpi ?? NaN))
-    setCustom({
-      width: presetProfile.dimensions ? String(presetProfile.dimensions.width) : DEFAULT_CUSTOM.width,
-      height: presetProfile.dimensions ? String(presetProfile.dimensions.height) : DEFAULT_CUSTOM.height,
-      minKb: presetProfile.fileSize?.minBytes ? String(Math.round(presetProfile.fileSize.minBytes / 1024)) : '',
-      maxKb: presetProfile.fileSize?.maxBytes ? String(Math.round(presetProfile.fileSize.maxBytes / 1024)) : '',
-      format: presetProfile.format ?? 'jpeg',
-      physWidth: physMm ? String(physMm.width) : '',
-      physHeight: physMm ? String(physMm.height) : '',
-      unit: 'mm',
-      dpi: dpi !== undefined ? String(dpi) : DEFAULT_CUSTOM.dpi,
-    })
-  }, [presetProfile])
+  const mounted = useSessionAssets(loaded, result)
+  useStepFocus(step)
 
   const reset = useCallback(() => {
-    releaseSessionAssets({ loaded, result })
     setLoaded(null)
     setQuad(null)
     setResult(null)
-    setBusy(false)
     setError(null)
     setStep('intake')
-  }, [loaded, result])
-
-  useEffect(() => {
-    return () => {
-      releaseSessionAssets({ loaded: loadedRef.current, result: resultRef.current })
-    }
   }, [])
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) return
+  const handleFile = async (file: File) => {
+    if (issues.length > 0) {
+      setError(issues[0])
+      return
+    }
     setBusy(true)
     setError(null)
     try {
       const next = await loadPhotoSource(file)
+      if (!mounted.current) {
+        revokeObjectUrl(next.previewUrl)
+        return
+      }
       setLoaded(next)
       setQuad(defaultQuadForImage(next.source.width, next.source.height))
       setStep('adjust')
@@ -185,13 +87,16 @@ export function DocumentView() {
     setBusy(true)
     setError(null)
     try {
-      const clamped = clampQuad(quad, loaded.source.width, loaded.source.height)
       const processed = await processDocument({
         source: loaded.source,
-        quad: clamped,
+        quad,
         profile,
         fileName: loaded.fileName,
       })
+      if (!mounted.current) {
+        revokeObjectUrl(processed.url)
+        return
+      }
       setResult(processed)
       setStep('result')
     } catch (cause) {
@@ -201,367 +106,164 @@ export function DocumentView() {
     }
   }
 
-  const handlePresetSelect = (id: string) => {
-    setPresetSelect(id)
-    if (!id) return
-    const p = findProfile(id)
-    if (!p) return
-    setManualEdited(false)
-    const physMm = p.physicalSizeMm
-    setCustom({
-      width: p.dimensions ? String(p.dimensions.width) : '',
-      height: p.dimensions ? String(p.dimensions.height) : '',
-      minKb: p.fileSize?.minBytes ? String(Math.round(p.fileSize.minBytes / 1024)) : '',
-      maxKb: p.fileSize?.maxBytes ? String(Math.round(p.fileSize.maxBytes / 1024)) : '',
-      format: p.format ?? 'jpeg',
-      physWidth: physMm ? String(physMm.width) : '',
-      physHeight: physMm ? String(physMm.height) : '',
-      unit: 'mm',
-      dpi: p.dpi !== undefined ? String(p.dpi) : '300',
-    })
-  }
-
-  const handlePointerMove = useCallback(
-    (event: React.PointerEvent | PointerEvent) => {
-      if (!dragging || !loaded || !quad || !containerRef.current || !imageRef.current) return
-      const rect = imageRef.current.getBoundingClientRect()
-      const displayWidth = rect.width
-      const displayHeight = rect.height
-      // Map client coordinates to source pixel coordinates
-      const scaleX = loaded.source.width / displayWidth
-      const scaleY = loaded.source.height / displayHeight
-      const x = (event.clientX - rect.left) * scaleX
-      const y = (event.clientY - rect.top) * scaleY
-      setQuad((prev) => {
-        if (!prev) return prev
-        const next = { ...prev, [dragging]: { x, y } }
-        return clampQuad(next as Quad, loaded.source.width, loaded.source.height)
-      })
-    },
-    [dragging, loaded, quad],
-  )
-
-  const handlePointerUp = useCallback(() => {
-    setDragging(null)
-  }, [])
-
-  useEffect(() => {
-    if (!dragging) return
-    const handleMove = (event: PointerEvent) => handlePointerMove(event)
-    window.addEventListener('pointermove', handleMove)
-    window.addEventListener('pointerup', handlePointerUp)
-    return () => {
-      window.removeEventListener('pointermove', handleMove)
-      window.removeEventListener('pointerup', handlePointerUp)
-    }
-  }, [dragging, handlePointerMove, handlePointerUp])
-
-  const requirementsPanel = (
-    <div className="requirements-panel panel">
-      <div className="panel-body">
-        {activePreset && (
-          <div className="preset-context">
-            <p>
-              Form preset: <strong>{activePreset.name}</strong> · {activePreset.authority}
-            </p>
-            <p className="profile-note">
-              Last verified {activePreset.lastVerified}
-              {activePreset.sourceUrl && (
-                <>
-                  {' · '}
-                  <a href={activePreset.sourceUrl} target="_blank" rel="noreferrer">
-                    Official source
-                  </a>
-                </>
-              )}{' '}
-              — always confirm against the official source.
-            </p>
-            <button
-              type="button"
-              className="button button-ghost"
-              onClick={() => navigate('document')}
-              style={{ marginTop: '0.75rem' }}
-            >
-              Use generic settings instead
-            </button>
-          </div>
-        )}
-        <label className="field">
-          <span>Load preset</span>
-          <select
-            aria-label="Load preset"
-            value={presetSelect}
-            onChange={(event) => handlePresetSelect(event.target.value)}
-          >
-            <option value="">— Choose a preset to autofill —</option>
-            {PHOTO_PROFILES.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="custom-fields">
-          <label className="field">
-            <span>Width (px)</span>
-            <input
-              type="number"
-              min={1}
-              value={custom.width}
-              onChange={(event) => updateCustom({ width: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Height (px)</span>
-            <input
-              type="number"
-              min={1}
-              value={custom.height}
-              onChange={(event) => updateCustom({ height: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Min size (KB)</span>
-            <input
-              type="number"
-              min={0}
-              value={custom.minKb}
-              placeholder="none"
-              onChange={(event) => updateCustom({ minKb: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Max size (KB)</span>
-            <input
-              type="number"
-              min={0}
-              value={custom.maxKb}
-              placeholder="none"
-              onChange={(event) => updateCustom({ maxKb: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Format</span>
-            <select
-              value={custom.format}
-              onChange={(event) => updateCustom({ format: event.target.value as CustomSettings['format'] })}
-            >
-              <option value="jpeg">JPG</option>
-              <option value="png">PNG</option>
-              <option value="webp">WebP</option>
-            </select>
-          </label>
-        </div>
-        <details className="advanced-fields">
-          <summary>Physical size (advanced)</summary>
-          <div className="custom-fields">
-            <label className="field">
-              <span>Unit</span>
-              <select
-                value={custom.unit}
-                onChange={(event) => updateCustom({ unit: event.target.value as CustomSettings['unit'] })}
-              >
-                <option value="mm">mm</option>
-                <option value="cm">cm</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>DPI</span>
-              <input
-                type="number"
-                min={1}
-                value={custom.dpi}
-                onChange={(event) => updateCustom({ dpi: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span>Physical width</span>
-              <input
-                type="number"
-                min={0}
-                step="0.1"
-                value={custom.physWidth}
-                placeholder="—"
-                onChange={(event) => updateCustom({ physWidth: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span>Physical height</span>
-              <input
-                type="number"
-                min={0}
-                step="0.1"
-                value={custom.physHeight}
-                placeholder="—"
-                onChange={(event) => updateCustom({ physHeight: event.target.value })}
-              />
-            </label>
-          </div>
-          {physical && (
-            <p className="profile-note">
-              Derived {physical.width} × {physical.height} px from {custom.physWidth} × {custom.physHeight}{' '}
-              {custom.unit} at {custom.dpi} DPI. Pixels are editable afterwards.
-            </p>
-          )}
-        </details>
-        <p className="target-summary">
-          Target: <strong>{summary}</strong>
-        </p>
-        <p className="profile-note">{PROFILE_NOTE}</p>
-      </div>
-    </div>
-  )
-
-  if (step === 'intake') {
+  if (step === 'result' && result) {
     return (
-      <section className="view" aria-labelledby="document-title">
-        <h1 id="document-title">Document scan</h1>
-        <p className="lede">
-          Upload a photo of a document. Drag the 4 corners to outline the page — perspective will be corrected to a
-          straight rectangle.
-        </p>
-        {requirementsPanel}
-        <div
-          className="intake-zone"
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => {
-            event.preventDefault()
-            handleFile(event.dataTransfer.files?.[0])
-          }}
-        >
-          <p className="intake-title">Drop your document here</p>
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Upload document
-          </button>
-          <p className="intake-alt">or drag and drop an image here</p>
-          <p className="option-hint">JPG, PNG or WebP — white paper, good lighting</p>
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          aria-label="Upload document image"
-          className="visually-hidden"
-          onChange={(event) => {
-            handleFile(event.target.files?.[0])
-            event.target.value = ''
-          }}
-        />
-        {busy && (
-          <p className="busy-note" role="status">
-            <span className="spinner" aria-hidden="true" /> Opening your document…
-          </p>
-        )}
-        {error && (
-          <p className="error-note" role="alert">
-            {error}
-          </p>
-        )}
-        <p className="privacy-note">Your document stays on this device — nothing is uploaded.</p>
-      </section>
+      <ProcessedResult
+        result={result}
+        summary={summary}
+        noun="document"
+        onReset={reset}
+        onAdjust={() => setStep('adjust')}
+        preset={preset}
+      />
     )
   }
 
   if (step === 'adjust' && loaded && quad) {
+    const { width, height } = loaded.source
+
+    const moveCorner = (key: keyof Quad, move: (point: Point) => Point) =>
+      setQuad((current) =>
+        current ? clampQuad({ ...current, [key]: move(current[key]) }, width, height) : current,
+      )
+
+    const handleDrag = (key: keyof Quad) => (event: PointerEvent<HTMLButtonElement>) => {
+      const rect = imageRef.current?.getBoundingClientRect()
+      if (!event.currentTarget.hasPointerCapture?.(event.pointerId) || !rect?.width) return
+      const point = {
+        x: ((event.clientX - rect.left) * width) / rect.width,
+        y: ((event.clientY - rect.top) * height) / rect.height,
+      }
+      moveCorner(key, () => point)
+    }
+
+    const handleKey = (key: keyof Quad) => (event: KeyboardEvent<HTMLButtonElement>) => {
+      const direction = NUDGE[event.key]
+      if (!direction) return
+      event.preventDefault()
+      const distance = Math.max(1, Math.max(width, height) * (event.shiftKey ? 0.02 : 0.004))
+      moveCorner(key, (point) => ({
+        x: point.x + direction.x * distance,
+        y: point.y + direction.y * distance,
+      }))
+    }
+
+    const page = estimateQuadSize(quad)
+    const target = profile.dimensions
+    const squashed =
+      target !== undefined &&
+      Math.abs((target.width / target.height) * (page.height / page.width) - 1) > SHAPE_TOLERANCE
+    const matched = target && {
+      // Keep the target's longest side; follow the page's own shape.
+      width: Math.round((Math.max(target.width, target.height) * page.width) / Math.max(page.width, page.height)),
+      height: Math.round((Math.max(target.width, target.height) * page.height) / Math.max(page.width, page.height)),
+    }
+
     return (
       <section className="view" aria-labelledby="adjust-title">
         <h1 id="adjust-title">Adjust corners</h1>
         <p className="lede">
-          Drag the 4 handles to outline the document. The output will be warped to a straight rectangle of{' '}
-          <strong>{summary}</strong>. Check the preview, then continue.
+          Drag the 4 handles onto the corners of the page. It will be straightened to{' '}
+          <strong>{summary}</strong>.
         </p>
-        <div
-          ref={containerRef}
-          style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', marginInline: 'auto' }}
-        >
+        <div className="quad-stage">
           <img
             ref={imageRef}
-            src={loaded.previewUrl}
+            src={loaded.previewUrl || undefined}
             alt="Document to correct"
-            style={{ display: 'block', maxWidth: '100%', maxHeight: '60vh', userSelect: 'none' }}
+            className="quad-image"
             draggable={false}
           />
-          {/* Quad overlay */}
           <svg
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-            viewBox={`0 0 ${loaded.source.width} ${loaded.source.height}`}
+            className="quad-overlay"
+            viewBox={`0 0 ${width} ${height}`}
             preserveAspectRatio="none"
+            aria-hidden="true"
           >
-            <polygon
-              points={`${quad.tl.x},${quad.tl.y} ${quad.tr.x},${quad.tr.y} ${quad.br.x},${quad.br.y} ${quad.bl.x},${quad.bl.y}`}
-              fill="none"
-              stroke="var(--accent)"
-              strokeWidth={Math.max(2, loaded.source.width * 0.005)}
-            />
+            <polygon points={CORNERS.map(({ key }) => `${quad[key].x},${quad[key].y}`).join(' ')} />
           </svg>
-          {(Object.keys(quad) as Array<keyof Quad>).map((key) => {
-            const point = quad[key]
-            return (
-              <button
-                key={key}
-                type="button"
-                aria-label={`Drag ${key} corner`}
-                onPointerDown={(event) => {
-                  event.preventDefault()
-                  setDragging(key)
-                }}
-                style={{
-                  position: 'absolute',
-                  left: `calc(${(point.x / loaded.source.width) * 100}% - 10px)`,
-                  top: `calc(${(point.y / loaded.source.height) * 100}% - 10px)`,
-                  width: 20,
-                  height: 20,
-                  borderRadius: '50%',
-                  border: '2px solid var(--accent)',
-                  background: 'white',
-                  cursor: 'grab',
-                  touchAction: 'none',
-                }}
-              />
-            )
-          })}
+          {CORNERS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              className="quad-handle"
+              aria-label={`${label} — drag, or use arrow keys`}
+              onPointerDown={(event) => event.currentTarget.setPointerCapture?.(event.pointerId)}
+              onPointerMove={handleDrag(key)}
+              onKeyDown={handleKey(key)}
+              style={{
+                left: `${(quad[key].x / width) * 100}%`,
+                top: `${(quad[key].y / height) * 100}%`,
+              }}
+            />
+          ))}
         </div>
-        <div className="step-actions" style={{ marginTop: '1rem' }}>
-          <button type="button" className="button button-secondary" onClick={reset} disabled={busy}>
-            Back
-          </button>
+        {squashed && matched && (
+          <div className="notice" role="status">
+            <p>The page’s shape does not match the target size, so text would look stretched.</p>
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={() =>
+                requirements.update({
+                  width: String(matched.width),
+                  height: String(matched.height),
+                  physWidth: '',
+                  physHeight: '',
+                })
+              }
+            >
+              Use {matched.width} × {matched.height} px instead
+            </button>
+          </div>
+        )}
+        {busy && <BusyNote>Straightening the page…</BusyNote>}
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <div className="step-actions">
+          <div className="action-group">
+            <button type="button" className="button button-secondary" onClick={reset} disabled={busy}>
+              Back
+            </button>
+            <button
+              type="button"
+              className="button button-ghost"
+              onClick={() => setQuad(defaultQuadForImage(width, height))}
+              disabled={busy}
+            >
+              Reset corners
+            </button>
+          </div>
           <button
             type="button"
-            className="button button-ghost"
-            onClick={() => setQuad(defaultQuadForImage(loaded.source.width, loaded.source.height))}
+            className="button button-primary"
+            onClick={handleProcess}
             disabled={busy}
           >
-            Reset corners
-          </button>
-          <button type="button" className="button button-primary" onClick={handleProcess} disabled={busy}>
-            {busy ? 'Processing…' : 'Continue'}
+            Continue
           </button>
         </div>
-        {busy && (
-          <p className="busy-note" role="status">
-            <span className="spinner" aria-hidden="true" /> Correcting perspective…
-          </p>
-        )}
-        {error && (
-          <p className="error-note" role="alert">
-            {error}
-          </p>
-        )}
-        <p className="profile-note" style={{ marginTop: '0.75rem' }}>
-          Tip: Place the document on a contrasting surface for best auto-detection. Manual corners always work — you’re
-          in control.
-        </p>
       </section>
     )
   }
 
-  if (step === 'result' && result) {
-    return <ProcessedResult result={result} summary={summary} noun="document" onReset={reset} preset={activePreset ?? undefined} />
-  }
-
-  return null
+  return (
+    <section className="view" aria-labelledby="document-title">
+      <h1 id="document-title">Document scan</h1>
+      <p className="lede">
+        Upload a photo of a document, mark its 4 corners, and get a straight, flat page.
+      </p>
+      <RequirementsPanel requirements={requirements} onClearPreset={() => navigate('document')} />
+      <DropZone
+        title="Drop your document here"
+        buttonLabel="Upload document"
+        inputLabel="Upload document image"
+        hint="Photograph the whole page in even light"
+        disabled={busy}
+        onFiles={([file]) => handleFile(file)}
+      />
+      {busy && <BusyNote>Opening your document…</BusyNote>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <p className="privacy-note">Your document stays on this device — nothing is uploaded.</p>
+    </section>
+  )
 }

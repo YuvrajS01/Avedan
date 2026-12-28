@@ -3,9 +3,9 @@
 ## Snapshot
 
 **Project:** Avedan  
-**Stage:** v0.4.0 — V4 Power User & Institution complete (T026–T030 done, 2026-08-28)  
-**Last updated:** 2026-08-28  
-**Status:** `feat/v4-power-user` branch; V3 released as `v0.3.0` (281 tests, 04ec8f0 → 756f037); V4 T026 batch (295 tests, D052) + T027 naming (308 tests, D053) + T028 CSV (319 tests, D054) + T029 batch sig/thumb (324 tests, D055) + T030 document scan (334 tests, D056) complete; batch photo/sig/thumb + naming + CSV + perspective, privacy-local, no new deps
+**Stage:** v0.4.1 released; T031 quality overhaul ready for review  
+**Last updated:** 2026-12-28  
+**Status:** branch `feat/t031-quality-overhaul`; 361 unit tests + 10 browser checks passing; decisions D057–D064
 
 ## Product goal
 
@@ -54,6 +54,8 @@ Create a browser-based tool that prepares application photos and signatures to e
 - V4 batch signature/thumb extension (2026-08-28, T029/D055): `src/features/batch/batchProcess.ts` now `processSingleSignature`/`processSingleThumb` + generic `processBatch(files, kind, profile)` sequential dispatch (`photo` via auto `computeCropRect`→`processPhoto`, `signature`/`thumb` via trim→fit-within→`processSignature`/`processThumb`, `within` + `THUMB_ALLOWED_SCALES`), `BatchView` now `batchKind` state (`photo` default, `DEFAULT_CUSTOM_BY_KIND`, `presetKind` memo, `profile` kind-aware, effect resets custom on kind switch, `handlePresetSelect` switches `PHOTO`/`SIGNATURE`/`THUMB_PROFILES`, `handleProcess`→`processBatch(files, batchKind)`, `handleDownloadZip` kind-aware, requirements panel `Asset kind` select + dynamic Load preset, heading/lede/drop-zone/process button/summary/ZIP/privacy note all dynamic via `kindLabel`/`kindSingular`). 324 tests passing (batchProcess +2, BatchView +2 kind-switch); typecheck/lint/build clean (80 modules, 305 KB), no new deps, no exam hardcoding.
 - V4 document perspective correction (2026-08-28, T030/D056): `src/processing/perspective.ts` (`affineForTriangle` 6-equation, `drawTri` clip+setTransform+drawImage, `correctPerspective` two triangles `tl-tr-br` + `tl-br-bl` with white background, `defaultQuadForImage` 5% inset, `clampQuad`) + `src/features/document/processDocument.ts` (`computeDocumentOutput` perspectiveCorrect→encode→optimize→validate, `processDocument` in-thread) + `src/features/document/DocumentView.tsx` (`#/document?preset=id` same requirements panel as Photo, intake upload, adjust with image+SVG quad overlay+4 draggable corners via `pointermove`/`pointerup` with source-pixel mapping and `clampQuad`, Reset/Continue, result via `ProcessedResult` noun `document` with preset banner, privacy-local, never auto-crops without drag). `ROUTES`/`App`/`NavBar` Scan. 334 tests passing (perspective 4 + DocumentView 5); typecheck/lint/build clean (83 modules, 318 KB, 93.6 KB gz), no new deps.
 
+- Quality overhaul (2026-12-28, T031/D057–D064) — **where older entries above disagree, this one is current**: true projective document correction in the worker; paper-aware signature/thumb trimming with optional cleanup (`processing/ink.ts`, shared `features/shared/` flow and pipeline); JPG flattening over white; DPI recorded in JPG/PNG; minimum size reached through quality; build-time service-worker precache and same-origin-only CSP (`vite.offline.ts`); shared `useRequirements` + `RequirementsPanel` + `DropZone`; illustrative presets labelled "Example only"; batch progress/stop/honest counts; rotate, paste, pinch zoom, redo, adjust; accessibility pass; `npm run test:e2e` and GitHub Actions CI.
+
 ## Not implemented yet (backlog)
 
 - Manually verified official presets (D003/D019 **owner** workflow): pure data entry into `seedPresets.ts` following its checklist; no code changes expected. V3 keeps illustrative presets clearly labelled; never claim authority without a current official source.
@@ -61,7 +63,7 @@ Create a browser-based tool that prepares application photos and signatures to e
 
 ## Current focus
 
-V4 Power User & Institution **complete** (T026–T030) on `feat/v4-power-user` (334 tests, D052–D056, 83 modules). Power User batch (photo/sig/thumb) + naming + CSV + document scan are done, privacy-local, no new deps. Next is owner verification / v0.4.0 release gate (manual on-device check of batch/kit/document + offline/privacy) or new feature scoping against ROADMAP.
+Owner review of T031, then real-device checks (see NEXT_TASK).
 
 ## Current risks
 
@@ -70,10 +72,12 @@ V4 Power User & Institution **complete** (T026–T030) on `feat/v4-power-user` (
 3. Background removal models can significantly increase app payload size.
 4. Government form requirements can change; presets need source/verification metadata.
 5. Exact physical-size claims depend on how a downstream portal validates files, so the UI must clearly distinguish physical dimensions/DPI from pixel constraints.
+6. KB means 1024 bytes throughout; a portal counting 1000 could reject a file within 2.4% of its limit.
+7. HEIC photos are rejected with guidance; decoding them would need a large dependency.
 
 ## Next recommended task
 
-None queued for agents. V4 complete — owner to verify batch (photo/sig/thumb) + naming + CSV + document scan on real device and add any verified official preset, then tag `v0.4.0`. New feature work (PDF workflows, OCR, institution batch ZIP naming with dataset) should be scoped against `ROADMAP.md` and defined as a new task file first.
+See `NEXT_TASK.md`.
 
 ## Continuity rule
 

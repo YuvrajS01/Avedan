@@ -32,6 +32,7 @@
 | T028 | V4 institution dataset import (CSV) | T026 | P1 |
 | T029 | V4 batch signature / thumb impression extension | T026 | P2 |
 | T030 | V4 document scan / perspective correction (deferred) | T026 | P2 |
+| T031 | Quality overhaul: output correctness, trust, accessibility | T021–T030 | P0 |
 
 ## Recommended sequence
 

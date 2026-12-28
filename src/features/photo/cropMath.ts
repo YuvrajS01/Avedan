@@ -78,13 +78,11 @@ export function sourceCropRect(view: CropViewState): Rect {
 
   let width = Math.round(view.boxWidth / scale)
   let height = Math.round(view.boxHeight / scale)
-  let x = Math.max(0, Math.round(-left / scale))
-  let y = Math.max(0, Math.round(-top / scale))
-
-  if (x + width > view.imageWidth) x = view.imageWidth - width
-  if (y + height > view.imageHeight) y = view.imageHeight - height
-  if (width > view.imageWidth) width = view.imageWidth
-  if (height > view.imageHeight) height = view.imageHeight
+  // Size first: rounding can exceed the image and would push x/y negative.
+  width = Math.min(Math.max(1, width), view.imageWidth)
+  height = Math.min(Math.max(1, height), view.imageHeight)
+  const x = Math.min(Math.max(0, Math.round(-left / scale)), view.imageWidth - width)
+  const y = Math.min(Math.max(0, Math.round(-top / scale)), view.imageHeight - height)
 
   return { x, y, width, height }
 }

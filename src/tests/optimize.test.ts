@@ -95,8 +95,17 @@ describe('optimizeEncoding', () => {
     const result = await optimizeEncoding(encodeAt, { fileSize: { minBytes: 150_000 } })
 
     expect(result.outcome).toBe('too-small')
-    expect(result.quality).toBe(0.95)
-    expect(result.attempts).toBe(1)
+    expect(result.quality).toBe(1)
+  })
+
+  it('raises quality past the normal ceiling to reach a minimum size', async () => {
+    const { encodeAt } = fakeEncoder(100_000)
+    const result = await optimizeEncoding(encodeAt, {
+      fileSize: { minBytes: 97_000, maxBytes: 99_000 },
+    })
+    expect(result.outcome).toBe('ok')
+    expect(result.sizeBytes).toBeGreaterThanOrEqual(97_000)
+    expect(result.sizeBytes).toBeLessThanOrEqual(99_000)
   })
 
   it('reports too-small when the range cannot be hit', async () => {

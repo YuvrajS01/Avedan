@@ -1,15 +1,10 @@
 import { useHashRoute } from '../../hooks/useHashRoute'
 import type { Route } from '../../app/routes'
+import { ROUTE_INFO } from '../../app/tools'
+import { NavIcon } from '../../components/NavBar'
 
-const ACTIONS: Array<{ route: Route; label: string; hint: string }> = [
-  { route: 'photo', label: 'Photo', hint: 'Prepare a form-ready photograph' },
-  {
-    route: 'signature',
-    label: 'Signature',
-    hint: 'Create or prepare a signature',
-  },
-  { route: 'forms', label: 'Forms', hint: 'Choose an application preset' },
-]
+const PRIMARY: Route[] = ['photo', 'signature', 'forms']
+const MORE: Route[] = ['thumb', 'document', 'batch', 'kit']
 
 function ShieldIcon() {
   return (
@@ -40,38 +35,41 @@ export function HomeView() {
         application form. No uploads, no tracking — everything runs in your
         browser.
       </p>
-      <div
-        style={{
-          display: 'flex',
-          gap: '0.75rem',
-          flexWrap: 'wrap',
-          marginBottom: '1.25rem',
-        }}
-      >
-        <span className="badge badge-verified">100% on-device</span>
-        <span className="badge badge-verified">Works offline</span>
-      </div>
       <ul className="index-list">
-        {ACTIONS.map((action, index) => (
-          <li key={action.route}>
+        {PRIMARY.map((route, index) => (
+          <li key={route}>
             <button
               type="button"
               className="index-row"
-              onClick={() => navigate(action.route)}
+              onClick={() => navigate(route)}
             >
               <span className="index-num" aria-hidden="true">
                 {String(index + 1).padStart(2, '0')}
               </span>
-              <span className="index-label">{action.label}</span>
+              <span className="index-label">{ROUTE_INFO[route].label}</span>
               <ArrowIcon />
-              <span className="index-hint">{action.hint}</span>
+              <span className="index-hint">{ROUTE_INFO[route].hint}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <h2 className="section-label">More tools</h2>
+      <ul className="tool-grid">
+        {MORE.map((route) => (
+          <li key={route}>
+            <button type="button" className="tool-tile" onClick={() => navigate(route)}>
+              <NavIcon route={route} />
+              <span>
+                <span className="tool-name">{ROUTE_INFO[route].title}</span>
+                <span className="tool-hint">{ROUTE_INFO[route].hint}</span>
+              </span>
             </button>
           </li>
         ))}
       </ul>
       <p className="privacy-note">
         <ShieldIcon />
-        Your image is processed on your device — nothing is uploaded.
+        Processed on your device, never uploaded. Works offline after the first visit.
       </p>
     </section>
   )

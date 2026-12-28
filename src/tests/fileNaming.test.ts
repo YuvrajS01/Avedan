@@ -9,6 +9,12 @@ import {
 } from '../domain/naming/fileNaming'
 
 describe('sanitizeFileNamePart (T027)', () => {
+  it('keeps the extension when the original name contains dots', () => {
+    const context = { original: 'john.smith', index: 1, kind: 'photo', preset: 'manual', ext: 'jpg' }
+    expect(renderFileName('{original}-avedan', context)).toBe('john.smith-avedan.jpg')
+    expect(renderFileName('{original}.{ext}', context)).toBe('john.smith.jpg')
+  })
+
   it('replaces illegal chars and trims', () => {
     expect(sanitizeFileNamePart('a/b\\c:d')).toBe('a_b_c_d')
     expect(sanitizeFileNamePart('  hello  ')).toBe('hello')

@@ -70,31 +70,12 @@ export function renderFileName(template: string, context: NamingContext): string
   rendered = rendered.trim()
   if (!rendered) rendered = original
 
-  // Remove any illegal chars from the rendered name, but preserve the dot before extension
-  // Split into name + ext parts for sanitization
-  const lastDot = rendered.lastIndexOf('.')
-  let namePart: string
-  let extPart: string | null = null
-  if (lastDot > 0) {
-    namePart = rendered.slice(0, lastDot)
-    extPart = rendered.slice(lastDot + 1)
-  } else {
-    namePart = rendered
-  }
-
-  namePart = sanitizeFileNamePart(namePart)
-  if (extPart !== null) {
-    extPart = sanitizeFileNamePart(extPart).replace(/^\.+/, '')
-    if (!extPart) extPart = ext
-    rendered = `${namePart}.${extPart}`
-  } else {
-    // No extension in template — append the context ext
-    rendered = `${namePart}.${ext}`
-  }
-
-  // Final sanitize: ensure no path separators slipped through, and collapse consecutive dots
-  rendered = rendered.replace(/[\\/]/g, '_')
-  return rendered
+  // The real extension always wins; dots inside names ("john.smith") are kept.
+  const suffix = `.${ext}`
+  const base = rendered.toLowerCase().endsWith(suffix)
+    ? rendered.slice(0, -suffix.length)
+    : rendered
+  return `${sanitizeFileNamePart(base)}${suffix}`
 }
 
 /**
@@ -135,29 +116,11 @@ export function dedupeFileNames(names: string[]): string[] {
 
 export const NAMING_TEMPLATE_DEFAULT = DEFAULT_TEMPLATE
 
-function getStorage(): Storage | undefined {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage
-    if (typeof globalThis !== 'undefined') {
-      const maybe = (globalThis as unknown as { localStorage?: Storage }).localStorage
-      if (maybe) return maybe
-    }
-    // fallback to global localStorage (browser)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const g: any = typeof global !== 'undefined' ? global : undefined
-    if (g?.localStorage) return g.localStorage
-  } catch {
-    // ignore
-  }
-  return undefined
-}
-
 export function getNamingTemplate(presetId: string | undefined): string {
   const key = `avedan-naming:${presetId ?? 'manual'}`
   try {
-    const storage = getStorage()
-    const stored = storage?.getItem(key)
-    if (stored !== null && stored !== undefined) return stored
+    const stored = localStorage.getItem(key)
+    if (stored !== null) return stored
   } catch {
     // ignore (e.g., no localStorage in test)
   }
@@ -167,7 +130,7 @@ export function getNamingTemplate(presetId: string | undefined): string {
 export function setNamingTemplate(presetId: string | undefined, template: string): void {
   const key = `avedan-naming:${presetId ?? 'manual'}`
   try {
-    getStorage()?.setItem(key, template)
+    localStorage.setItem(key, template)
   } catch {
     // ignore
   }

@@ -38,6 +38,8 @@ export interface FormPreset {
   authority: string
   applicationYear?: number
   description?: string
+  /** Made-up example values; must never be presented as verified (D058). */
+  illustrative?: boolean
   /** ISO date (YYYY-MM-DD) of the last manual verification of these values. */
   lastVerified: string
   sourceUrl?: string
@@ -161,6 +163,10 @@ export function validateFormPreset(value: unknown): FormPreset {
   }
   if (record.description !== undefined) {
     preset.description = assertOptionalString(record.description, 'description')
+  }
+  if (record.illustrative !== undefined) {
+    if (typeof record.illustrative !== 'boolean') fail('illustrative', 'a boolean')
+    preset.illustrative = record.illustrative
   }
   if (record.sourceUrl !== undefined) {
     const url = assertOptionalString(record.sourceUrl, 'sourceUrl')

@@ -16,10 +16,13 @@ interface CropStepProps {
   /** Optional auto-framing seed from camera face detection (T015). */
   faceRect?: NormalizedFace
   onConfirm: (rect: Rect) => void
+  onRotate?: () => void
   onCancel: () => void
 }
 
 const DEFAULT_BOX = { width: 320, height: 240 }
+const MIN_ZOOM = 1
+const MAX_ZOOM = 5
 
 export function CropStep({
   imageUrl,
@@ -31,10 +34,13 @@ export function CropStep({
   error,
   faceRect,
   onConfirm,
+  onRotate,
   onCancel,
 }: CropStepProps) {
   const boxRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number } | null>(null)
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>())
+  const pinchRef = useRef<{ distance: number; zoom: number } | null>(null)
   const [box, setBox] = useState(DEFAULT_BOX)
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
@@ -102,7 +108,6 @@ export function CropStep({
     offsetY: offset.y,
   }
 
-  const boxStyle = cropBoxStyle(aspectRatio)
 
   const applyPan = (dx: number, dy: number) => {
     setOffset((current) => {
@@ -115,8 +120,54 @@ export function CropStep({
     })
   }
 
+  const applyZoom = (wanted: number) => {
+    markAdjusted()
+    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, wanted))
+    setZoom(next)
+    setOffset((current) => {
+      // Scale the pan with the zoom so the framed point stays centred.
+      const ratio = next / zoom
+      const pan = clampPan({
+        ...view,
+        zoom: next,
+        offsetX: current.x * ratio,
+        offsetY: current.y * ratio,
+      })
+      return { x: pan.offsetX, y: pan.offsetY }
+    })
+  }
+  const applyZoomRef = useRef({ applyZoom, zoom })
+  useEffect(() => {
+    applyZoomRef.current = { applyZoom, zoom }
+  })
+
+  // React attaches wheel listeners as passive, which cannot stop page scroll.
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const { applyZoom, zoom } = applyZoomRef.current
+      applyZoom(zoom * Math.exp(-event.deltaY * 0.0015))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  const pinchDistance = () => {
+    const [a, b] = [...pointersRef.current.values()]
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0
+  }
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     markAdjusted()
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    if (pointersRef.current.size === 2) {
+      dragRef.current = null
+      pinchRef.current = { distance: pinchDistance(), zoom }
+      return
+    }
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -124,10 +175,17 @@ export function CropStep({
       baseX: offset.x,
       baseY: offset.y,
     }
-    event.currentTarget.setPointerCapture(event.pointerId)
   }
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (pointersRef.current.has(event.pointerId)) {
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    }
+    const pinch = pinchRef.current
+    if (pinch && pinch.distance > 0) {
+      applyZoom((pinch.zoom * pinchDistance()) / pinch.distance)
+      return
+    }
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     const next = clampPan({
@@ -139,6 +197,8 @@ export function CropStep({
   }
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(event.pointerId)
+    if (pointersRef.current.size < 2) pinchRef.current = null
     if (dragRef.current?.pointerId === event.pointerId) {
       dragRef.current = null
     }
@@ -151,6 +211,8 @@ export function CropStep({
     else if (event.key === 'ArrowRight') applyPan(step, 0)
     else if (event.key === 'ArrowUp') applyPan(0, -step)
     else if (event.key === 'ArrowDown') applyPan(0, step)
+    else if (event.key === '+' || event.key === '=') applyZoom(zoom + 0.1)
+    else if (event.key === '-') applyZoom(zoom - 0.1)
     else return
     event.preventDefault()
     markAdjusted()
@@ -169,17 +231,17 @@ export function CropStep({
       <FlowSteps current="frame" />
       <h1 id="crop-title">Crop your photo</h1>
       <p className="lede">
-        Drag to position your photo inside the frame. Target:{' '}
+        Drag to position your photo inside the frame; scroll or pinch to zoom. Target:{' '}
         <strong>{summary}</strong>
       </p>
       <div className="workspace">
         <div
           ref={boxRef}
           className="crop-stage"
-          style={boxStyle}
+          style={cropBoxStyle(aspectRatio)}
           tabIndex={0}
           role="application"
-          aria-label={`Crop area for a ${summary} photo. Use arrow keys to adjust the framing.`}
+          aria-label={`Crop area for a ${summary} photo. Use arrow keys to move the photo, plus and minus to zoom.`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -217,24 +279,26 @@ export function CropStep({
               <span>Zoom</span>
               <input
                 type="range"
-                min={1}
-                max={3}
+                min={MIN_ZOOM}
+                max={MAX_ZOOM}
                 step={0.05}
                 value={zoom}
-                onChange={(event) => {
-                  markAdjusted()
-                  const nextZoom = Number(event.target.value)
-                  setZoom(nextZoom)
-                  setOffset((current) => {
-                    const next = clampPan({ ...view, zoom: nextZoom, offsetX: current.x, offsetY: current.y })
-                    return { x: next.offsetX, y: next.offsetY }
-                  })
-                }}
+                onChange={(event) => applyZoom(Number(event.target.value))}
               />
             </label>
             <button type="button" className="button button-secondary" onClick={resetFraming}>
               Reset
             </button>
+            {onRotate && (
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={onRotate}
+                disabled={busy}
+              >
+                Rotate
+              </button>
+            )}
           </div>
           {busy && (
             <p className="busy-note" role="status">
