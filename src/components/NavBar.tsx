@@ -1,17 +1,8 @@
+import { useEffect, useRef } from 'react'
 import { ROUTES, type Route } from '../app/routes'
+import { ROUTE_INFO } from '../app/tools'
 
-const LABELS: Record<Route, string> = {
-  home: 'Home',
-  photo: 'Photo',
-  signature: 'Signature',
-  thumb: 'Thumb',
-  kit: 'Kit',
-  batch: 'Batch',
-  document: 'Scan',
-  forms: 'Forms',
-}
-
-function NavIcon({ route }: { route: Route }) {
+export function NavIcon({ route }: { route: Route }) {
   const common = {
     width: 16,
     height: 16,
@@ -100,9 +91,19 @@ interface NavBarProps {
 }
 
 export function NavBar({ active, onNavigate }: NavBarProps) {
+  const listRef = useRef<HTMLUListElement>(null)
+
+  // On phones the bar scrolls sideways; keep the current section visible.
+  useEffect(() => {
+    const list = listRef.current
+    const current = list?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!list || !current) return
+    list.scrollLeft = current.offsetLeft - (list.clientWidth - current.offsetWidth) / 2
+  }, [active])
+
   return (
     <nav className="shell-nav" aria-label="Primary">
-      <ul className="nav-list">
+      <ul className="nav-list" ref={listRef}>
         {ROUTES.map((route) => (
           <li key={route}>
             <button
@@ -112,7 +113,7 @@ export function NavBar({ active, onNavigate }: NavBarProps) {
               onClick={() => onNavigate(route)}
             >
               <NavIcon route={route} />
-              {LABELS[route]}
+              {ROUTE_INFO[route].label}
             </button>
           </li>
         ))}

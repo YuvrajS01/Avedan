@@ -1,6 +1,7 @@
 import type { ProcessedOutputData } from '../domain/jobs/result'
 import { computePhotoOutput } from '../features/photo/processPhoto'
 import { computeSignatureOutput } from '../features/signature/processSignature'
+import { computeDocumentOutput } from '../features/document/processDocument'
 import { computeThumbOutput } from '../features/thumb/processThumb'
 import type { ProcessRequestPayload } from './protocol'
 
@@ -24,6 +25,14 @@ export async function handleProcessRequest(
   if (request.kind === 'thumb') {
     return computeThumbOutput({
       source: request.source,
+      profile: request.profile,
+      fileName: request.fileName,
+    })
+  }
+  if (request.kind === 'document') {
+    return computeDocumentOutput({
+      source: request.source,
+      quad: request.quad,
       profile: request.profile,
       fileName: request.fileName,
     })

@@ -43,33 +43,29 @@ export function encodeCanvas(
       `This image could not be exported as ${format.toUpperCase()}. Try JPG or reduce the output dimensions.`,
     )
 
-  return new Promise<Blob>((resolve, reject) => {
-    if (typeof canvas.toBlob === 'function') {
-      canvas.toBlob(
-        (blob) => {
-          if (blob) {
-            resolve(blob)
-          } else {
-            reject(fail())
-          }
-        },
-        mimeType,
-        qualityArg,
+  // Browsers silently substitute PNG for formats they cannot encode (Safari
+  // and WebP), which would mislabel the download.
+  const accept = (blob: Blob | null): Blob => {
+    if (!blob) throw fail()
+    if (blob.type && blob.type !== mimeType) {
+      throw new ProcessingError(
+        'encode-failed',
+        `This browser cannot export ${format.toUpperCase()} files. Choose JPG or PNG instead.`,
       )
+    }
+    return blob
+  }
+
+  return new Promise<Blob | null>((resolve, reject) => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(resolve, mimeType, qualityArg)
       return
     }
 
     if (typeof canvas.convertToBlob === 'function') {
       canvas
         .convertToBlob({ type: mimeType, quality: qualityArg })
-        .then((blob) => {
-          if (blob) {
-            resolve(blob)
-          } else {
-            reject(fail())
-          }
-        })
-        .catch(() => reject(fail()))
+        .then(resolve, () => reject(fail()))
       return
     }
 
@@ -79,5 +75,5 @@ export function encodeCanvas(
         'This image could not be exported at the selected settings.',
       ),
     )
-  })
+  }).then(accept)
 }

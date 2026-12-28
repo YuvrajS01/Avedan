@@ -1,21 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  PHOTO_PROFILES,
-  SIGNATURE_PROFILES,
-  THUMB_PROFILES,
-  PROFILE_NOTE,
-  describeRequirements,
-  findProfile,
-  findSignatureProfile,
-  findThumbProfile,
-} from '../../domain/requirements/profiles'
-import { findFormPreset, requirementsFromPreset } from '../../domain/presets/registry'
-import type { ImageRequirements } from '../../domain/requirements/types'
-import type { PresetAssetKind } from '../../domain/presets/schema'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { DropZone } from '../../components/DropZone'
+import { BusyNote, ErrorNote } from '../../components/Notices'
+import { RequirementsPanel } from '../../components/RequirementsPanel'
 import { useHashRoute } from '../../hooks/useHashRoute'
-import { dimensionsFromPhysical } from '../../processing/geometry'
+import { useRequirements } from '../../hooks/useRequirements'
+import { imageTypeOf, isSupportedImageType } from '../../processing/decode'
+import { downloadUrl } from '../../utils/download'
+import { revokeObjectUrl } from '../photo/processPhoto'
 import { createZipBlob, blobToUint8Array } from '../../utils/zip'
-import { processBatch, type BatchItem, type BatchKind } from './batchProcess'
+import { processBatch, type BatchItem } from './batchProcess'
 import { FileNamingField } from '../../components/FileNamingField'
 import {
   getNamingTemplate,
@@ -24,225 +17,81 @@ import {
 } from '../../domain/naming/fileNaming'
 import { parseCSV, matchDatasetToFiles, type ParsedCSV } from '../../domain/dataset/csv'
 
-interface CustomSettings {
-  width: string
-  height: string
-  minKb: string
-  maxKb: string
-  format: ImageRequirements['format']
-  whiteBg: boolean
-  physWidth: string
-  physHeight: string
-  unit: 'mm' | 'cm'
-  dpi: string
+type Kind = 'photo' | 'signature' | 'thumb'
+
+const KIND_LABEL: Record<Kind, { one: string; many: string; hint: string }> = {
+  photo: { one: 'photo', many: 'photos', hint: 'One person per photo, roughly centred' },
+  signature: { one: 'signature', many: 'signatures', hint: 'Dark pen on plain paper' },
+  thumb: { one: 'thumb impression', many: 'thumb impressions', hint: 'Dark ink on white paper' },
 }
 
-const DEFAULT_CUSTOM: CustomSettings = {
-  width: '300',
-  height: '400',
-  minKb: '',
-  maxKb: '',
-  format: 'jpeg',
-  whiteBg: false,
-  physWidth: '',
-  physHeight: '',
-  unit: 'mm',
-  dpi: '300',
-}
-
-const DEFAULT_CUSTOM_BY_KIND: Record<BatchKind, CustomSettings> = {
-  photo: DEFAULT_CUSTOM,
-  signature: {
-    width: '300',
-    height: '100',
-    minKb: '',
-    maxKb: '20',
-    format: 'jpeg',
-    whiteBg: false,
-    physWidth: '',
-    physHeight: '',
-    unit: 'mm',
-    dpi: '300',
-  },
-  thumb: {
-    width: '240',
-    height: '240',
-    minKb: '',
-    maxKb: '30',
-    format: 'jpeg',
-    whiteBg: false,
-    physWidth: '',
-    physHeight: '',
-    unit: 'mm',
-    dpi: '300',
-  },
-  thumbImpression: {
-    width: '240',
-    height: '240',
-    minKb: '',
-    maxKb: '30',
-    format: 'jpeg',
-    whiteBg: false,
-    physWidth: '',
-    physHeight: '',
-    unit: 'mm',
-    dpi: '300',
-  },
-}
-
-function toPositiveInt(value: string): number | undefined {
-  const parsed = Number(value)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
-}
-
-function profileFromCustom(custom: CustomSettings, kind: BatchKind = 'photo'): ImageRequirements {
-  const width = toPositiveInt(custom.width)
-  const height = toPositiveInt(custom.height)
-  const dimensions =
-    width !== undefined && height !== undefined ? { width, height } : undefined
-  const maxBytes = toPositiveInt(custom.maxKb)
-  const minBytes = toPositiveInt(custom.minKb)
-  const fileSize =
-    minBytes !== undefined || maxBytes !== undefined
-      ? {
-          ...(minBytes !== undefined ? { minBytes: minBytes * 1024 } : {}),
-          ...(maxBytes !== undefined ? { maxBytes: maxBytes * 1024 } : {}),
-        }
-      : undefined
-
-  const defaultAspect = kind === 'signature' ? 3 : kind === 'thumb' || kind === 'thumbImpression' ? 1 : 3 / 4
-  return {
-    id: 'manual',
-    label: 'Manual',
-    dimensions,
-    aspectRatio: width !== undefined && height !== undefined ? width / height : defaultAspect,
-    format: custom.format,
-    fileSize,
-    background: custom.whiteBg ? 'white' : undefined,
-  }
+function releaseItems(items: BatchItem[]): void {
+  for (const item of items) revokeObjectUrl(item.asset?.url ?? '')
 }
 
 export function BatchView() {
   const { presetId, navigate } = useHashRoute()
-  const [batchKind, setBatchKind] = useState<BatchKind>('photo')
-  const [custom, setCustom] = useState<CustomSettings>(DEFAULT_CUSTOM)
-  const [presetSelect, setPresetSelect] = useState('')
-  const [manualEdited, setManualEdited] = useState(false)
+  const [batchKind, setBatchKind] = useState<Kind>('photo')
+  const requirements = useRequirements(batchKind, presetId)
+  const { profile, issues } = requirements
   const [files, setFiles] = useState<File[]>([])
   const [results, setResults] = useState<BatchItem[]>([])
-  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [packaging, setPackaging] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [zipUrl, setZipUrl] = useState<string | null>(null)
-  const [zipName, setZipName] = useState('')
+  const [zip, setZip] = useState<{ url: string; name: string } | null>(null)
   const [namingTemplate, setNamingTemplate] = useState(() => getNamingTemplate(presetId))
   const [dataset, setDataset] = useState<ParsedCSV | null>(null)
   const [datasetError, setDatasetError] = useState<string | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
   const datasetInputRef = useRef<HTMLInputElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
-  const activePreset = useMemo(() => findFormPreset(presetId), [presetId])
-  const presetKind = useMemo(
-    () => (batchKind === 'thumb' ? 'thumbImpression' : (batchKind as PresetAssetKind)),
-    [batchKind],
-  )
-  const presetProfile = useMemo(
-    () => (activePreset ? requirementsFromPreset(activePreset, presetKind) : undefined),
-    [activePreset, presetKind],
-  )
-  const profile = useMemo(
-    () => (presetProfile && !manualEdited ? presetProfile : profileFromCustom(custom, batchKind)),
-    [presetProfile, manualEdited, custom, batchKind],
-  )
-  const summary = describeRequirements(profile)
+  const { one: kindLabel, many: kindPlural, hint: kindHint } = KIND_LABEL[batchKind]
+  const processing = progress !== null
+  const busy = processing || packaging
 
   const datasetMatch = useMemo(() => {
     if (!dataset || dataset.rows.length === 0 || files.length === 0) return null
     return matchDatasetToFiles(files, dataset.rows)
   }, [dataset, files])
 
-  const updateCustom = useCallback((patch: Partial<CustomSettings>) => {
-    setManualEdited(true)
-    setCustom((current) => ({ ...current, ...patch }))
-  }, [])
-
-  const physical = useMemo(() => {
-    const w = Number(custom.physWidth)
-    const h = Number(custom.physHeight)
-    const dpi = Number(custom.dpi)
-    if (!Number.isFinite(w) || !Number.isFinite(h) || !Number.isFinite(dpi)) return null
-    if (w <= 0 || h <= 0 || dpi <= 0) return null
-    const mmPerUnit = custom.unit === 'cm' ? 10 : 1
-    try {
-      return dimensionsFromPhysical({ widthMm: w * mmPerUnit, heightMm: h * mmPerUnit }, dpi)
-    } catch {
-      return null
-    }
-  }, [custom.physWidth, custom.physHeight, custom.unit, custom.dpi])
-
-  useEffect(() => {
-    if (!physical) return
-    setCustom((current) =>
-      current.width === String(physical.width) && current.height === String(physical.height)
-        ? current
-        : { ...current, width: String(physical.width), height: String(physical.height) },
-    )
-  }, [physical])
-
-  useEffect(() => {
-    if (!presetProfile) return
-    setManualEdited(false)
-    const physMm = presetProfile.physicalSizeMm
-    const dpi = toPositiveInt(String(presetProfile.dpi ?? NaN))
-    setCustom({
-      width: presetProfile.dimensions ? String(presetProfile.dimensions.width) : DEFAULT_CUSTOM.width,
-      height: presetProfile.dimensions ? String(presetProfile.dimensions.height) : DEFAULT_CUSTOM.height,
-      minKb: presetProfile.fileSize?.minBytes ? String(Math.round(presetProfile.fileSize.minBytes / 1024)) : '',
-      maxKb: presetProfile.fileSize?.maxBytes ? String(Math.round(presetProfile.fileSize.maxBytes / 1024)) : '',
-      format: presetProfile.format ?? 'jpeg',
-      whiteBg: presetProfile.background === 'white',
-      physWidth: physMm ? String(physMm.width) : '',
-      physHeight: physMm ? String(physMm.height) : '',
-      unit: 'mm',
-      dpi: dpi !== undefined ? String(dpi) : DEFAULT_CUSTOM.dpi,
-    })
-  }, [presetProfile])
-
-  useEffect(() => {
-    if (presetProfile) return
-    if (manualEdited) return
-    setCustom(DEFAULT_CUSTOM_BY_KIND[batchKind])
-    setPresetSelect('')
-  }, [batchKind, presetProfile, manualEdited])
-
   useEffect(() => {
     setNamingTemplate(getNamingTemplate(presetId))
   }, [presetId])
 
-  useEffect(() => {
-    return () => {
-      if (zipUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(zipUrl)
-      for (const item of results) {
-        if (item.asset?.url && typeof URL.revokeObjectURL === 'function') {
-          URL.revokeObjectURL(item.asset.url)
-        }
-      }
-    }
-  }, [zipUrl, results])
+  // Results and ZIP are released independently: packaging a ZIP must not
+  // invalidate the per-file downloads that are still on screen.
+  useEffect(() => () => releaseItems(results), [results])
+  useEffect(() => () => revokeObjectUrl(zip?.url ?? ''), [zip])
+  useEffect(
+    () => () => {
+      abortRef.current?.abort()
+      abortRef.current = null
+    },
+    [],
+  )
 
-  const handleFiles = (incoming: FileList | File[]) => {
-    const list = Array.from(incoming)
-    const accepted = list.filter((file) => /^image\/(jpeg|png|webp)$/.test(file.type))
-    if (accepted.length < list.length) {
-      setError('Some files were not images (only JPG/PNG/WebP allowed) and were skipped.')
-    } else {
-      setError(null)
-    }
-    if (accepted.length === 0) return
-    setFiles((prev) => [...prev, ...accepted])
+  const discardResults = () => {
     setResults([])
-    if (zipUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(zipUrl)
-    setZipUrl(null)
-    setZipName('')
+    setZip(null)
+  }
+
+  const handleFiles = (incoming: File[]) => {
+    const accepted = incoming.filter((file) => isSupportedImageType(imageTypeOf(file)))
+    const skipped = incoming.length - accepted.length
+    setError(
+      skipped > 0
+        ? `Some files were not JPG, PNG or WebP images and were skipped (${skipped}).`
+        : null,
+    )
+    if (accepted.length === 0) return
+    setFiles((current) => [...current, ...accepted])
+    discardResults()
+  }
+
+  const removeFile = (index: number) => {
+    setFiles((current) => current.filter((_, i) => i !== index))
+    discardResults()
   }
 
   const handleDatasetFile = async (file: File | undefined) => {
@@ -280,45 +129,48 @@ export function BatchView() {
   }
 
   const handleProcess = async () => {
-    if (files.length === 0) {
-      const kindLabel = batchKind === 'photo' ? 'photo' : batchKind === 'signature' ? 'signature' : 'thumb impression'
-      setError(`Add at least one ${kindLabel} first.`)
+    if (issues.length > 0) {
+      setError(issues[0])
       return
     }
-    setBusy(true)
+    const controller = new AbortController()
+    abortRef.current = controller
     setError(null)
-    setResults([])
-    if (zipUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(zipUrl)
-    setZipUrl(null)
+    discardResults()
+    setProgress({ done: 0, total: files.length })
     try {
-      const batchResults = await processBatch(files, batchKind, profile)
-      setResults(batchResults)
+      const items = await processBatch(
+        files,
+        batchKind,
+        profile,
+        (index, total, item) => {
+          if (controller.signal.aborted) return
+          setProgress({ done: item.status === 'processing' ? index : index + 1, total })
+        },
+        controller.signal,
+      )
+      if (abortRef.current === controller) setResults(items)
+      else releaseItems(items)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Batch processing failed.')
     } finally {
-      setBusy(false)
+      setProgress(null)
     }
   }
 
   const handleClear = () => {
-    for (const item of results) {
-      if (item.asset?.url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(item.asset.url)
-    }
-    if (zipUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(zipUrl)
     setFiles([])
-    setResults([])
     setError(null)
-    setZipUrl(null)
-    setZipName('')
+    discardResults()
   }
 
   const handleDownloadZip = async () => {
     const successful = results.filter((item) => item.status === 'done' && item.asset)
     if (successful.length === 0) {
-      setError(`No successful ${kindLabel} to ZIP yet.`)
+      setError(`No successful ${kindPlural} to ZIP yet.`)
       return
     }
-    setBusy(true)
+    setPackaging(true)
     setError(null)
     try {
       const template = namingTemplate || getNamingTemplate(presetId)
@@ -327,7 +179,7 @@ export function BatchView() {
       for (let index = 0; index < successful.length; index++) {
         const item = successful[index]
         const asset = item.asset!
-        const originalBase = item.file.name.replace(/\.[^.]+$/, '') || 'photo'
+        const originalBase = item.file.name.replace(/\.[^.]+$/, '') || kindLabel
         const ext = (asset.fileName.split('.').pop() ?? asset.format ?? 'jpg').replace(/^\.+/, '')
         const csvRow = datasetMatch?.matched.find((match) => match.file === item.file)?.row
         const rendered = renderFileName(template, {
@@ -347,92 +199,55 @@ export function BatchView() {
         entries.push({ name: deduped[index], data })
       }
       const zipBlob = createZipBlob(entries, new Date())
-      const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(zipBlob) : ''
-      if (zipUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(zipUrl)
-      setZipUrl(url)
-      const presetPart = presetId ?? 'batch'
-      const kindPart = batchKind === 'thumb' || batchKind === 'thumbImpression' ? 'thumb' : batchKind
-      const name = `${presetPart}-${kindPart}-${successful.length}.zip`
-      setZipName(name)
-      if (url) {
-        const anchor = document.createElement('a')
-        anchor.href = url
-        anchor.download = name
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
-      }
+      const url = URL.createObjectURL(zipBlob)
+      const name = `${presetId ?? 'batch'}-${batchKind}-${successful.length}.zip`
+      setZip({ url, name })
+      downloadUrl(url, name)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The ZIP could not be created.')
     } finally {
-      setBusy(false)
+      setPackaging(false)
     }
   }
 
-  const handlePresetSelect = (id: string) => {
-    setPresetSelect(id)
-    if (!id) return
-    let p
-    if (batchKind === 'photo') p = findProfile(id)
-    else if (batchKind === 'signature') p = findSignatureProfile(id)
-    else p = findThumbProfile(id)
-    if (!p) return
-    setManualEdited(false)
-    const physMm = p.physicalSizeMm
-    setCustom({
-      width: p.dimensions ? String(p.dimensions.width) : '',
-      height: p.dimensions ? String(p.dimensions.height) : '',
-      minKb: p.fileSize?.minBytes ? String(Math.round(p.fileSize.minBytes / 1024)) : '',
-      maxKb: p.fileSize?.maxBytes ? String(Math.round(p.fileSize.maxBytes / 1024)) : '',
-      format: p.format ?? 'jpeg',
-      whiteBg: p.background === 'white',
-      physWidth: physMm ? String(physMm.width) : '',
-      physHeight: physMm ? String(physMm.height) : '',
-      unit: 'mm',
-      dpi: p.dpi !== undefined ? String(p.dpi) : '300',
-    })
-  }
+  const done = results.filter((item) => item.status === 'done' && item.asset)
+  const passed = done.filter((item) => item.asset?.validation.status === 'pass').length
+  const attention = done.length - passed
+  const failed = results.filter((item) => item.status === 'error').length
+  const skipped = results.filter((item) => item.status === 'queued').length
+  const tally = [
+    `${passed} of ${results.length} passed`,
+    attention > 0 && `${attention} need attention`,
+    failed > 0 && `${failed} failed`,
+    skipped > 0 && `${skipped} not processed`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
-  const handleDrop: React.DragEventHandler<HTMLDivElement> = (event) => {
-    event.preventDefault()
-    if (event.dataTransfer.files) handleFiles(event.dataTransfer.files)
-  }
+  return (
+    <section className="view" aria-labelledby="batch-title">
+      <h1 id="batch-title">Batch {kindPlural}</h1>
+      <p className="lede">
+        Prepare many {kindPlural} at once with the same settings.{' '}
+        {batchKind === 'photo'
+          ? 'Each one is centre-cropped, resized, compressed and checked in your browser.'
+          : 'Each one is trimmed, fitted, compressed and checked in your browser.'}
+      </p>
 
-  const requirementsPanel = (
-    <div className="requirements-panel panel">
-      <div className="panel-body">
-        {activePreset && (
-          <div className="preset-context">
-            <p>
-              Form preset: <strong>{activePreset.name}</strong> · {activePreset.authority}
-            </p>
-            <p className="profile-note">
-              Last verified {activePreset.lastVerified}
-              {activePreset.sourceUrl && (
-                <>
-                  {' · '}
-                  <a href={activePreset.sourceUrl} target="_blank" rel="noreferrer">
-                    Official source
-                  </a>
-                </>
-              )}{' '}
-              — always confirm against the official source.
-            </p>
-            <button
-              type="button"
-              className="button button-ghost"
-              onClick={() => navigate('batch')}
-              style={{ marginTop: '0.75rem' }}
-            >
-              Use generic settings instead
-            </button>
-          </div>
-        )}
+      <RequirementsPanel
+        requirements={requirements}
+        onClearPreset={() => navigate('batch')}
+        showCleanPaper
+      >
         <label className="field">
           <span>Asset kind</span>
           <select
             value={batchKind}
-            onChange={(event) => setBatchKind(event.target.value as BatchKind)}
+            disabled={busy}
+            onChange={(event) => {
+              setBatchKind(event.target.value as Kind)
+              discardResults()
+            }}
             aria-label="Batch asset kind"
           >
             <option value="photo">Photo</option>
@@ -440,161 +255,7 @@ export function BatchView() {
             <option value="thumb">Thumb impression</option>
           </select>
         </label>
-        <label className="field">
-          <span>Load preset</span>
-          <select
-            aria-label="Load preset"
-            value={presetSelect}
-            onChange={(event) => handlePresetSelect(event.target.value)}
-          >
-            <option value="">— Choose a preset to autofill —</option>
-            {(batchKind === 'photo'
-              ? PHOTO_PROFILES
-              : batchKind === 'signature'
-                ? SIGNATURE_PROFILES
-                : THUMB_PROFILES
-            ).map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="custom-fields">
-          <label className="field">
-            <span>Width (px)</span>
-            <input
-              type="number"
-              min={1}
-              value={custom.width}
-              onChange={(event) => updateCustom({ width: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Height (px)</span>
-            <input
-              type="number"
-              min={1}
-              value={custom.height}
-              onChange={(event) => updateCustom({ height: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Min size (KB)</span>
-            <input
-              type="number"
-              min={0}
-              value={custom.minKb}
-              placeholder="none"
-              onChange={(event) => updateCustom({ minKb: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Max size (KB)</span>
-            <input
-              type="number"
-              min={0}
-              value={custom.maxKb}
-              placeholder="none"
-              onChange={(event) => updateCustom({ maxKb: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>Format</span>
-            <select
-              value={custom.format}
-              onChange={(event) => updateCustom({ format: event.target.value as CustomSettings['format'] })}
-            >
-              <option value="jpeg">JPG</option>
-              <option value="png">PNG</option>
-              <option value="webp">WebP</option>
-            </select>
-          </label>
-        </div>
-        <details className="advanced-fields">
-          <summary>Physical size (advanced)</summary>
-          <div className="custom-fields">
-            <label className="field">
-              <span>Unit</span>
-              <select
-                value={custom.unit}
-                onChange={(event) => updateCustom({ unit: event.target.value as CustomSettings['unit'] })}
-              >
-                <option value="mm">mm</option>
-                <option value="cm">cm</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>DPI</span>
-              <input
-                type="number"
-                min={1}
-                value={custom.dpi}
-                onChange={(event) => updateCustom({ dpi: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span>Physical width</span>
-              <input
-                type="number"
-                min={0}
-                step="0.1"
-                value={custom.physWidth}
-                placeholder="—"
-                onChange={(event) => updateCustom({ physWidth: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span>Physical height</span>
-              <input
-                type="number"
-                min={0}
-                step="0.1"
-                value={custom.physHeight}
-                placeholder="—"
-                onChange={(event) => updateCustom({ physHeight: event.target.value })}
-              />
-            </label>
-          </div>
-          {physical && (
-            <p className="profile-note">
-              Derived {physical.width} × {physical.height} px from {custom.physWidth} × {custom.physHeight}{' '}
-              {custom.unit} at {custom.dpi} DPI. Pixels are editable afterwards.
-            </p>
-          )}
-        </details>
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={custom.whiteBg}
-            onChange={(event) => updateCustom({ whiteBg: event.target.checked })}
-          />
-          <span>Lighten a plain background to white (best effort)</span>
-        </label>
-        <p className="target-summary">
-          Target: <strong>{summary}</strong>
-        </p>
-        <p className="profile-note">{PROFILE_NOTE}</p>
-      </div>
-    </div>
-  )
-
-  const successful = results.filter((item) => item.status === 'done' && item.asset).length
-  const failed = results.filter((item) => item.status === 'error').length
-
-  const kindLabel = batchKind === 'photo' ? 'photos' : batchKind === 'signature' ? 'signatures' : 'thumb impressions'
-
-  return (
-    <section className="view" aria-labelledby="batch-title">
-      <h1 id="batch-title">Batch {kindLabel}</h1>
-      <p className="lede">
-        Prepare many {kindLabel} at once with the same preset.{' '}
-        {batchKind === 'photo'
-          ? 'Auto center-crop → resize → compress → validate, all in your browser.'
-          : 'Trim → fit within → compress → validate, all in your browser.'}
-      </p>
-
-      {requirementsPanel}
+      </RequirementsPanel>
 
       <details className="advanced-fields" style={{ marginBottom: '1rem' }}>
         <summary>Import dataset (CSV) — optional</summary>
@@ -624,11 +285,11 @@ export function BatchView() {
                 {dataset.rows.length} rows, columns: {dataset.headers.join(', ')}
               </p>
               <div style={{ overflowX: 'auto', marginTop: '0.5rem' }}>
-                <table className="kit-table" style={{ width: '100%', fontSize: '0.85rem', borderCollapse: 'collapse' }}>
+                <table className="data-table">
                   <thead>
                     <tr>
                       {dataset.headers.slice(0, 5).map((header) => (
-                        <th key={header} style={{ textAlign: 'left', borderBottom: '1px solid var(--border)', padding: '4px 8px' }}>
+                        <th key={header}>
                           {header}
                         </th>
                       ))}
@@ -638,7 +299,7 @@ export function BatchView() {
                     {dataset.rows.slice(0, 5).map((row, index) => (
                       <tr key={index}>
                         {dataset.headers.slice(0, 5).map((header) => (
-                          <td key={header} style={{ padding: '4px 8px', borderBottom: '1px solid var(--border)' }}>
+                          <td key={header}>
                             {row[header]}
                           </td>
                         ))}
@@ -670,40 +331,19 @@ export function BatchView() {
             </p>
           )}
           {dataset && files.length === 0 && (
-            <p className="profile-note">Add photos above to see matching.</p>
+            <p className="profile-note">Add files to see matching.</p>
           )}
         </div>
       </details>
 
-      <div
-        className="intake-zone"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={handleDrop}
-      >
-        <p className="intake-title">Drop your {kindLabel} here</p>
-        <button
-          type="button"
-          className="button button-primary"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          Add {kindLabel}
-        </button>
-        <p className="intake-alt">or drag and drop images here (multiple allowed)</p>
-        <p className="option-hint">JPG, PNG or WebP — {kindLabel} on white paper</p>
-        {files.length > 0 && <span className="action-hint">{files.length} files queued</span>}
-      </div>
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
+      <DropZone
+        title={`Drop your ${kindPlural} here`}
+        buttonLabel={`Add ${kindPlural}`}
+        inputLabel={`Upload batch ${kindPlural}`}
+        hint={kindHint}
         multiple
-        aria-label={`Upload batch ${kindLabel}`}
-        className="visually-hidden"
-        onChange={(event) => {
-          if (event.target.files) handleFiles(event.target.files)
-          event.target.value = ''
-        }}
+        disabled={busy}
+        onFiles={handleFiles}
       />
 
       {files.length > 0 && (
@@ -711,13 +351,24 @@ export function BatchView() {
           <p className="profile-note">
             {files.length} files queued —{' '}
             {batchKind === 'photo'
-              ? 'auto center-crop will be applied per photo to match the target aspect ratio.'
-              : 'trim and fit-within will be applied per file.'}
+              ? 'each photo will be centre-cropped to the target shape.'
+              : 'empty margins will be trimmed from each file.'}
           </p>
-          <ul className="preset-list" aria-label="Queued files">
+          <ul className="queue-list" aria-label="Queued files">
             {files.map((file, index) => (
-              <li key={`${file.name}-${index}`} className="preset-line">
-                {file.name} · {(file.size / 1024).toFixed(1)} KB
+              <li key={`${file.name}-${index}`} className="queue-row">
+                <span className="queue-name">
+                  {file.name} · {(file.size / 1024).toFixed(1)} KB
+                </span>
+                <button
+                  type="button"
+                  className="button button-ghost button-small"
+                  aria-label={`Remove ${file.name}`}
+                  disabled={busy}
+                  onClick={() => removeFile(index)}
+                >
+                  Remove
+                </button>
               </li>
             ))}
           </ul>
@@ -731,31 +382,42 @@ export function BatchView() {
               onClick={handleProcess}
               disabled={busy || files.length === 0}
             >
-              {busy ? 'Processing…' : `Process ${files.length} ${kindLabel}`}
+              {processing ? 'Processing…' : `Process ${files.length} ${kindPlural}`}
             </button>
           </div>
         </div>
       )}
 
-      {busy && (
-        <p className="busy-note" role="status">
-          <span className="spinner" aria-hidden="true" /> Processing your batch…
-        </p>
+      {progress && (
+        <div className="batch-progress">
+          <BusyNote>
+            Processing {Math.min(progress.done + 1, progress.total)} of {progress.total}…
+          </BusyNote>
+          <progress value={progress.done} max={progress.total} aria-label="Batch progress" />
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            onClick={() => abortRef.current?.abort()}
+          >
+            Stop
+          </button>
+        </div>
       )}
-      {error && (
-        <p className="error-note" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
 
       {results.length > 0 && (
         <>
           <div className="card" style={{ marginTop: '1rem', padding: '1rem' }}>
-            <p className={failed === 0 ? 'validation-banner pass' : 'validation-banner attention'} role="status">
-              {successful} of {results.length} passed · {failed} failed
+            <p
+              className={
+                passed === results.length ? 'validation-banner pass' : 'validation-banner attention'
+              }
+              role="status"
+            >
+              {tally}
             </p>
             <p className="profile-note">
-              {batchKind === 'photo' ? 'Auto center-crop applied' : 'Trim and fit-within applied'} — check thumbnails
+              {batchKind === 'photo' ? 'Photos were centre-cropped automatically' : 'Empty margins were trimmed'} — check thumbnails
               before submitting.
             </p>
           </div>
@@ -764,7 +426,7 @@ export function BatchView() {
             {results.map((item) => (
               <li key={item.id}>
                 <div className="card preset-card">
-                  <div className="preset-main" style={{ cursor: 'default' }}>
+                  <div className="preset-main">
                     <span className="preset-name">{item.file.name}</span>
                     {item.status === 'processing' && <span className="action-hint">Processing…</span>}
                     {item.status === 'done' && item.asset && (
@@ -789,7 +451,7 @@ export function BatchView() {
                       </>
                     )}
                     {item.status === 'error' && <span className="error-note">{item.error}</span>}
-                    {item.status === 'queued' && <span className="action-hint">Queued</span>}
+                    {item.status === 'queued' && <span className="action-hint">Not processed</span>}
                   </div>
                   <div className="preset-actions">
                     {item.status === 'done' && item.asset && (
@@ -798,7 +460,7 @@ export function BatchView() {
                           <img
                             src={item.asset.url}
                             alt={`${item.file.name} preview`}
-                            style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border)' }}
+                            className="batch-thumb"
                           />
                         )}
                         <a className="button button-ghost" href={item.asset.url} download={item.asset.fileName}>
@@ -815,8 +477,7 @@ export function BatchView() {
           <div className="card" style={{ marginTop: '1rem', padding: '1rem' }}>
             <h3 style={{ margin: 0, fontSize: '1rem' }}>Download all</h3>
             <p className="profile-note">
-              ZIP of all successful {kindLabel} — built in your browser (STORE, no recompression). Filenames follow
-              your naming template.
+              One ZIP with every finished file, built in your browser. File names follow your naming template.
             </p>
             <FileNamingField presetId={presetId} onChange={setNamingTemplate} />
             <div className="step-actions" style={{ marginTop: '0.75rem' }}>
@@ -824,12 +485,12 @@ export function BatchView() {
                 type="button"
                 className="button button-primary"
                 onClick={handleDownloadZip}
-                disabled={busy || successful === 0}
+                disabled={busy || done.length === 0}
               >
-                {busy ? 'Packaging…' : `Download ZIP (${successful} files)`}
+                {packaging ? 'Packaging…' : `Download ZIP (${done.length} files)`}
               </button>
-              {zipUrl && (
-                <a className="button button-ghost" href={zipUrl} download={zipName}>
+              {zip && (
+                <a className="button button-ghost" href={zip.url} download={zip.name}>
                   Re-download ZIP
                 </a>
               )}
@@ -842,8 +503,8 @@ export function BatchView() {
       )}
 
       <p className="privacy-note" style={{ marginTop: '1rem' }}>
-        Your images stay on this device — nothing is uploaded. Batch runs entirely in your browser and is
-        session-local. Auto center-crop is applied; review thumbnails before submitting.
+        Your images stay on this device — nothing is uploaded. Results are gone when you leave this page,
+        so download them first.
       </p>
     </section>
   )

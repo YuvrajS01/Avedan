@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 
 interface DrawCanvasProps {
+  busy?: boolean
   onFinish: (canvas: HTMLCanvasElement) => void
   onCancel: () => void
 }
@@ -25,12 +26,14 @@ const PEN_SIZES = [
 const CANVAS_WIDTH = 900
 const CANVAS_HEIGHT = 420
 
-export function DrawCanvas({ onFinish, onCancel }: DrawCanvasProps) {
+export function DrawCanvas({ busy = false, onFinish, onCancel }: DrawCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const strokesRef = useRef<Stroke[]>([])
   const activeStrokeRef = useRef<Stroke | null>(null)
   const [penId, setPenId] = useState<(typeof PEN_SIZES)[number]['id']>('medium')
   const [strokeCount, setStrokeCount] = useState(0)
+  const undoneRef = useRef<Stroke[]>([])
+  const [redoCount, setRedoCount] = useState(0)
 
   const penWidth = PEN_SIZES.find((pen) => pen.id === penId)?.width ?? 6
 
@@ -48,13 +51,20 @@ export function DrawCanvas({ onFinish, onCancel }: DrawCanvasProps) {
     for (const stroke of strokesRef.current) {
       ctx.lineWidth = stroke.size * 2
       ctx.beginPath()
-      for (let i = 0; i < stroke.points.length; i++) {
-        const point = stroke.points[i]
-        if (i === 0) {
-          ctx.moveTo(point.x, point.y)
-        } else {
-          ctx.lineTo(point.x, point.y)
-        }
+      const { points } = stroke
+      ctx.moveTo(points[0].x, points[0].y)
+      // Curve through midpoints so fast strokes look like pen, not polygons.
+      for (let i = 1; i < points.length - 1; i++) {
+        ctx.quadraticCurveTo(
+          points[i].x,
+          points[i].y,
+          (points[i].x + points[i + 1].x) / 2,
+          (points[i].y + points[i + 1].y) / 2,
+        )
+      }
+      if (points.length > 1) {
+        const last = points[points.length - 1]
+        ctx.lineTo(last.x, last.y)
       }
       if (stroke.points.length === 1) {
         const only = stroke.points[0]
@@ -81,6 +91,8 @@ export function DrawCanvas({ onFinish, onCancel }: DrawCanvasProps) {
     const stroke: Stroke = { size: penWidth, points: [toCanvasPoint(event)] }
     activeStrokeRef.current = stroke
     strokesRef.current.push(stroke)
+    undoneRef.current = []
+    setRedoCount(0)
     setStrokeCount(strokesRef.current.length)
     event.currentTarget.setPointerCapture?.(event.pointerId)
     redraw()
@@ -101,16 +113,28 @@ export function DrawCanvas({ onFinish, onCancel }: DrawCanvasProps) {
     activeStrokeRef.current = null
   }
 
-  const undo = () => {
-    strokesRef.current.pop()
+  const sync = () => {
     setStrokeCount(strokesRef.current.length)
+    setRedoCount(undoneRef.current.length)
     redraw()
+  }
+
+  const undo = () => {
+    const stroke = strokesRef.current.pop()
+    if (stroke) undoneRef.current.push(stroke)
+    sync()
+  }
+
+  const redo = () => {
+    const stroke = undoneRef.current.pop()
+    if (stroke) strokesRef.current.push(stroke)
+    sync()
   }
 
   const clear = () => {
     strokesRef.current = []
-    setStrokeCount(0)
-    redraw()
+    undoneRef.current = []
+    sync()
   }
 
   return (
@@ -130,9 +154,12 @@ export function DrawCanvas({ onFinish, onCancel }: DrawCanvasProps) {
             </button>
           ))}
         </div>
-        <span style={{ flex: 1 }} />
+        <span className="spacer" />
         <button type="button" className="button button-ghost" onClick={undo} disabled={strokeCount === 0}>
           Undo
+        </button>
+        <button type="button" className="button button-ghost" onClick={redo} disabled={redoCount === 0}>
+          Redo
         </button>
         <button type="button" className="button button-ghost" onClick={clear} disabled={strokeCount === 0}>
           Clear
@@ -155,13 +182,13 @@ export function DrawCanvas({ onFinish, onCancel }: DrawCanvasProps) {
       </div>
       <p className="draw-hint">Draw your signature above the line using a finger, stylus or mouse.</p>
       <div className="step-actions">
-        <button type="button" className="button button-secondary" onClick={onCancel}>
+        <button type="button" className="button button-secondary" onClick={onCancel} disabled={busy}>
           Back
         </button>
         <button
           type="button"
           className="button button-primary"
-          disabled={strokeCount === 0}
+          disabled={busy || strokeCount === 0}
           onClick={() => {
             const canvas = canvasRef.current
             if (canvas && strokeCount > 0) onFinish(canvas)

@@ -1,5 +1,6 @@
 import type { ProcessedAsset } from '../domain/jobs/result'
 import type { FormPreset } from '../domain/presets/schema'
+import { PresetContext } from './PresetContext'
 
 interface ProcessedResultProps {
   result: ProcessedAsset
@@ -8,6 +9,9 @@ interface ProcessedResultProps {
   onReset: () => void
   /** When validating against a form preset (T023), show preset context and disclaimer. */
   preset?: FormPreset
+  /** Go back and change the framing without choosing the file again. */
+  onAdjust?: () => void
+  onOpenKit?: () => void
 }
 
 const STATUS_MARK: Record<string, string> = {
@@ -16,7 +20,15 @@ const STATUS_MARK: Record<string, string> = {
   'not-run': '–',
 }
 
-export function ProcessedResult({ result, summary, noun, onReset, preset }: ProcessedResultProps) {
+export function ProcessedResult({
+  result,
+  summary,
+  noun,
+  onReset,
+  preset,
+  onAdjust,
+  onOpenKit,
+}: ProcessedResultProps) {
   const { validation } = result
   const allPass = validation.status === 'pass'
 
@@ -38,30 +50,12 @@ export function ProcessedResult({ result, summary, noun, onReset, preset }: Proc
             </svg>
           )}
         </span>
-        <h1 id="result-title">Your {noun} is ready</h1>
+        <h1 id="result-title">{allPass ? `Your ${noun} is ready` : `Your ${noun} needs a check`}</h1>
       </div>
       <p className="lede">
         Target: <strong>{summary}</strong>
       </p>
-      {preset && (
-        <div className="preset-context" style={{ marginBottom: '1rem' }}>
-          <p>
-            Validated against <strong>{preset.name}</strong> · {preset.authority}
-          </p>
-          <p className="profile-note">
-            Last verified {preset.lastVerified}
-            {preset.sourceUrl && (
-              <>
-                {' · '}
-                <a href={preset.sourceUrl} target="_blank" rel="noreferrer">
-                  Official source
-                </a>
-              </>
-            )}{' '}
-            — always confirm against the official source before submitting.
-          </p>
-        </div>
-      )}
+      {preset && <PresetContext preset={preset} intro="Checked against" />}
       <div className="result-layout">
         <figure className="result-figure">
           <img className="result-preview" src={result.url} alt={`Processed ${noun} preview`} />
@@ -82,13 +76,19 @@ export function ProcessedResult({ result, summary, noun, onReset, preset }: Proc
               <dt>File size</dt>
               <dd>{(result.sizeBytes / 1024).toFixed(1)} KB</dd>
             </div>
+            {result.dpi !== undefined && (
+              <div>
+                <dt>Print density</dt>
+                <dd>{result.dpi} DPI</dd>
+              </div>
+            )}
             {result.outcome !== 'ok' && (
               <div>
                 <dt>Note</dt>
                 <dd>
                   {result.outcome === 'too-large'
-                    ? 'The size limit could not be met at acceptable quality.'
-                    : 'The minimum size could not be reached naturally.'}
+                    ? 'The size limit could not be met at acceptable quality. Raise the maximum size or reduce the dimensions.'
+                    : 'Even at best quality the file is below the minimum size. Larger dimensions, if your form allows them, will increase it.'}
                 </dd>
               </div>
             )}
@@ -140,9 +140,21 @@ export function ProcessedResult({ result, summary, noun, onReset, preset }: Proc
         </div>
       </div>
       <div className="step-actions">
-        <button type="button" className="button button-secondary" onClick={onReset}>
-          Make another
-        </button>
+        <div className="action-group">
+          <button type="button" className="button button-secondary" onClick={onReset}>
+            Make another
+          </button>
+          {onAdjust && (
+            <button type="button" className="button button-ghost" onClick={onAdjust}>
+              Adjust
+            </button>
+          )}
+          {onOpenKit && (
+            <button type="button" className="button button-ghost" onClick={onOpenKit}>
+              Open kit
+            </button>
+          )}
+        </div>
         <a
           className="button button-primary button-large"
           href={result.url}

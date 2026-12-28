@@ -1,4 +1,6 @@
-import { decodeImage } from '../../processing/decode'
+import { assertDecodableFile, decodeImage, releaseDecoded } from '../../processing/decode'
+import { cropAspectRatio } from '../../domain/requirements/settings'
+import type { DrawableSource } from '../../processing/crop'
 import { computeCropRect } from '../../processing/geometry'
 import { processPhoto } from '../photo/processPhoto'
 import { processSignature } from '../signature/processSignature'
@@ -17,62 +19,49 @@ export interface BatchItem {
   error?: string
 }
 
+type Processor = (file: File, profile: ImageRequirements) => Promise<ProcessedAsset>
+
+/** Decode a file for the duration of one job, then free its pixels. */
+async function withDecoded<T>(file: File, use: (source: DrawableSource) => Promise<T>): Promise<T> {
+  assertDecodableFile(file)
+  const source = await decodeImage(file)
+  try {
+    return await use(source)
+  } finally {
+    releaseDecoded(source)
+  }
+}
+
 /**
- * Process a single file with auto center-crop (T026).
- * Reuses the exact same photo pipeline as the single-file flow:
- * decode → auto cropRect via computeCropRect → computePhotoOutput → validate.
- *
- * No manual crop in batch — the largest centered rectangle of the target
- * aspect ratio is used. When no aspectRatio is set, the full image is used.
+ * Process one photo with an automatic centre crop (T026): the largest
+ * centred rectangle of the target aspect ratio, or the full image when the
+ * requirements set none.
  */
-export async function processSinglePhoto(
-  file: File,
-  profile: ImageRequirements,
-): Promise<ProcessedAsset> {
-  // Decode (throws ProcessingError with user-actionable code if unsupported/corrupt)
-  const source = await decodeImage(file)
+export const processSinglePhoto: Processor = (file, profile) =>
+  withDecoded(file, (source) =>
+    processPhoto({
+      source,
+      cropRect: computeCropRect(
+        source.width,
+        source.height,
+        cropAspectRatio(profile) ?? source.width / source.height,
+      ),
+      profile,
+      fileName: file.name,
+    }),
+  )
 
-  const aspectRatio = profile.aspectRatio ?? source.width / source.height
-  // Use computeCropRect for deterministic center crop; falls back to full image when ratio matches source.
-  const cropRect = computeCropRect(source.width, source.height, aspectRatio)
+export const processSingleSignature: Processor = (file, profile) =>
+  withDecoded(file, (source) => processSignature({ source, profile, fileName: file.name }))
 
-  return processPhoto({
-    source,
-    cropRect,
-    profile,
-    fileName: file.name,
-  })
-}
-
-export async function processSingleSignature(
-  file: File,
-  profile: ImageRequirements,
-): Promise<ProcessedAsset> {
-  const source = await decodeImage(file)
-  return processSignature({
-    source: source as unknown as import('../../processing/crop').DrawableSource,
-    profile,
-    fileName: file.name,
-  })
-}
-
-export async function processSingleThumb(
-  file: File,
-  profile: ImageRequirements,
-): Promise<ProcessedAsset> {
-  const source = await decodeImage(file)
-  return processThumb({
-    source: source as unknown as import('../../processing/crop').DrawableSource,
-    profile,
-    fileName: file.name,
-  })
-}
+export const processSingleThumb: Processor = (file, profile) =>
+  withDecoded(file, (source) => processThumb({ source, profile, fileName: file.name }))
 
 export type BatchKind = PresetAssetKind | 'thumb'
 
 function getProcessor(kind: BatchKind) {
   if (kind === 'signature') return processSingleSignature
-  if (kind === 'thumbImpression' || (kind as string) === 'thumb') return processSingleThumb
+  if (kind === 'thumbImpression' || kind === 'thumb') return processSingleThumb
   return processSinglePhoto
 }
 
@@ -94,6 +83,8 @@ export async function processBatch(
   kind: BatchKind,
   profile: ImageRequirements,
   onProgress?: (index: number, total: number, item: BatchItem) => void,
+  /** Stops before the next file; files not reached stay `queued`. */
+  signal?: AbortSignal,
 ): Promise<BatchItem[]> {
   const processor = getProcessor(kind)
   const kindLabel = kind === 'thumbImpression' ? 'thumb' : kind
@@ -104,6 +95,7 @@ export async function processBatch(
   }))
 
   for (let i = 0; i < results.length; i++) {
+    if (signal?.aborted) break
     const item = results[i]
     item.status = 'processing'
     onProgress?.(i, files.length, item)

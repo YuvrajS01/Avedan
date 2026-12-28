@@ -15,7 +15,8 @@
  *    `background` ('white' only where the form demands a white background).
  *    V3: `thumbImpression` follows the same rules as `photo`/`signature`.
  * 5. Keep `authority` and `name` exactly as the authority names itself.
- * 6. Never guess missing values — omit them instead.
+ * 6. Leave out `illustrative` — it marks made-up examples only.
+ * 7. Never guess missing values — omit them instead.
  *
  * The registry validates each entry against the schema at load time and
  * rejects duplicate ids; the Forms UI shows freshness from `lastVerified`.
@@ -25,6 +26,7 @@
 export const SEED_PRESETS: unknown[] = [
   {
     id: 'example-exam-413x531',
+    illustrative: true,
     name: 'Example exam form (35 × 45 mm)',
     authority: 'Example Authority',
     description:
@@ -46,6 +48,7 @@ export const SEED_PRESETS: unknown[] = [
   },
   {
     id: 'example-university-square',
+    illustrative: true,
     name: 'Example university application',
     authority: 'Example University',
     description:
@@ -65,6 +68,7 @@ export const SEED_PRESETS: unknown[] = [
   },
   {
     id: 'example-recruitment-small',
+    illustrative: true,
     name: 'Example recruitment form (small)',
     authority: 'Example Recruitment Board',
     description:
@@ -84,6 +88,7 @@ export const SEED_PRESETS: unknown[] = [
   },
   {
     id: 'example-white-background',
+    illustrative: true,
     name: 'Example form requiring a white background',
     authority: 'Example Authority',
     description:
@@ -100,6 +105,7 @@ export const SEED_PRESETS: unknown[] = [
   },
   {
     id: 'example-thumb-kit',
+    illustrative: true,
     name: 'Example application kit with thumb impression',
     authority: 'Example Authority',
     description:

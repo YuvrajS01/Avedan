@@ -1,5 +1,13 @@
-import type { DrawableSource } from './crop'
-import { defaultCanvasFactory, type CanvasLike } from './crop'
+import {
+  cropToCanvas,
+  defaultCanvasFactory,
+  type CanvasFactory,
+  type CanvasLike,
+  type DrawableSource,
+} from './crop'
+import { ProcessingError } from './errors'
+import { flattenToWhite } from './flatten'
+import { resizeToCanvas } from './resize'
 
 export interface Point {
   x: number
@@ -14,115 +22,180 @@ export interface Quad {
 }
 
 /**
- * Compute affine transform that maps src triangle to dest triangle.
- * Returns [a, b, c, d, e, f] for ctx.setTransform(a, b, c, d, e, f) where
- *   x' = a*x + c*y + e
- *   y' = b*x + d*y + f
+ * Coefficients of the projective map from the unit square to a quad:
+ *   x = (a·u + b·v + c) / (g·u + h·v + 1)
+ *   y = (d·u + e·v + f) / (g·u + h·v + 1)
  */
-function affineForTriangle(
-  src0: Point,
-  src1: Point,
-  src2: Point,
-  dest0: Point,
-  dest1: Point,
-  dest2: Point,
-): [number, number, number, number, number, number] {
-  // Solve for a,c,e from x' equations and b,d,f from y' equations
-  // Using matrix inversion for 3 points (affine has 6 unknowns, 6 equations)
-  const A11 = src0.x
-  const A12 = src0.y
-  const A13 = 1
-  const A21 = src1.x
-  const A22 = src1.y
-  const A23 = 1
-  const A31 = src2.x
-  const A32 = src2.y
-  const A33 = 1
-
-  const det = A11 * (A22 * A33 - A23 * A32) - A12 * (A21 * A33 - A23 * A31) + A13 * (A21 * A32 - A22 * A31)
-  if (Math.abs(det) < 1e-6) {
-    // Degenerate triangle, fallback to identity
-    return [1, 0, 0, 1, 0, 0]
-  }
-  const invDet = 1 / det
-  // Inverse of src matrix
-  const B11 = (A22 * A33 - A23 * A32) * invDet
-  const B12 = (A13 * A32 - A12 * A33) * invDet
-  const B13 = (A12 * A23 - A13 * A22) * invDet
-  const B21 = (A23 * A31 - A21 * A33) * invDet
-  const B22 = (A11 * A33 - A13 * A31) * invDet
-  const B23 = (A13 * A21 - A11 * A23) * invDet
-  const B31 = (A21 * A32 - A22 * A31) * invDet
-  const B32 = (A12 * A31 - A11 * A32) * invDet
-  const B33 = (A11 * A22 - A12 * A21) * invDet
-
-  // Solve for a,c,e using dest x
-  const a = B11 * dest0.x + B12 * dest1.x + B13 * dest2.x
-  const c = B21 * dest0.x + B22 * dest1.x + B23 * dest2.x
-  const e = B31 * dest0.x + B32 * dest1.x + B33 * dest2.x
-  // Solve for b,d,f using dest y
-  const b = B11 * dest0.y + B12 * dest1.y + B13 * dest2.y
-  const d = B21 * dest0.y + B22 * dest1.y + B23 * dest2.y
-  const f = B31 * dest0.y + B32 * dest1.y + B33 * dest2.y
-
-  return [a, b, c, d, e, f]
+export interface Homography {
+  a: number
+  b: number
+  c: number
+  d: number
+  e: number
+  f: number
+  g: number
+  h: number
 }
 
-function drawTri(
-  ctx: CanvasRenderingContext2D,
-  source: DrawableSource,
-  srcTri: [Point, Point, Point],
-  destTri: [Point, Point, Point],
-): void {
-  const [a, b, c, d, e, f] = affineForTriangle(srcTri[0], srcTri[1], srcTri[2], destTri[0], destTri[1], destTri[2])
-  ctx.save()
-  ctx.beginPath()
-  ctx.moveTo(destTri[0].x, destTri[0].y)
-  ctx.lineTo(destTri[1].x, destTri[1].y)
-  ctx.lineTo(destTri[2].x, destTri[2].y)
-  ctx.closePath()
-  ctx.clip()
-  ctx.setTransform(a, b, c, d, e, f)
-  ctx.drawImage(source as unknown as CanvasImageSource, 0, 0)
-  ctx.restore()
+/** Closed-form unit-square → quad projection (Heckbert, 1989). */
+export function homographyForQuad({ tl, tr, br, bl }: Quad): Homography {
+  const sx = tl.x - tr.x + br.x - bl.x
+  const sy = tl.y - tr.y + br.y - bl.y
+  const dx1 = tr.x - br.x
+  const dx2 = bl.x - br.x
+  const dy1 = tr.y - br.y
+  const dy2 = bl.y - br.y
+  const det = dx1 * dy2 - dx2 * dy1
+  const g = (sx * dy2 - dx2 * sy) / det
+  const h = (dx1 * sy - sx * dy1) / det
+  return {
+    a: tr.x - tl.x + g * tr.x,
+    b: bl.x - tl.x + h * bl.x,
+    c: tl.x,
+    d: tr.y - tl.y + g * tr.y,
+    e: bl.y - tl.y + h * bl.y,
+    f: tl.y,
+    g,
+    h,
+  }
+}
+
+/** True when the corners form a proper, un-crossed outline. */
+export function isConvexQuad({ tl, tr, br, bl }: Quad): boolean {
+  const points = [tl, tr, br, bl]
+  return points.every((p, i) => {
+    const q = points[(i + 1) % 4]
+    const r = points[(i + 2) % 4]
+    return (q.x - p.x) * (r.y - q.y) - (q.y - p.y) * (r.x - q.x) > 1
+  })
+}
+
+function distance(p: Point, q: Point): number {
+  return Math.hypot(p.x - q.x, p.y - q.y)
+}
+
+/** Approximate size of the outlined page, from its longest opposite edges. */
+export function estimateQuadSize({ tl, tr, br, bl }: Quad): { width: number; height: number } {
+  return {
+    width: Math.max(1, Math.round(Math.max(distance(tl, tr), distance(bl, br)))),
+    height: Math.max(1, Math.round(Math.max(distance(tl, bl), distance(tr, br)))),
+  }
+}
+
+/** Resample `quad` out of an RGBA buffer into a straight width × height buffer. */
+export function warpPerspective(
+  source: Uint8ClampedArray,
+  sourceWidth: number,
+  sourceHeight: number,
+  quad: Quad,
+  width: number,
+  height: number,
+  out: Uint8ClampedArray = new Uint8ClampedArray(width * height * 4),
+): Uint8ClampedArray {
+  const { a, b, c, d, e, f, g, h } = homographyForQuad(quad)
+  const maxX = sourceWidth - 1
+  const maxY = sourceHeight - 1
+
+  for (let y = 0; y < height; y++) {
+    const v = (y + 0.5) / height
+    for (let x = 0; x < width; x++) {
+      const u = (x + 0.5) / width
+      const w = g * u + h * v + 1
+      // Quad coordinates are pixel edges; samples sit at pixel centres.
+      const sx = Math.min(Math.max((a * u + b * v + c) / w - 0.5, 0), maxX)
+      const sy = Math.min(Math.max((d * u + e * v + f) / w - 0.5, 0), maxY)
+      const x0 = Math.floor(sx)
+      const y0 = Math.floor(sy)
+      const fx = sx - x0
+      const fy = sy - y0
+      const i00 = (y0 * sourceWidth + x0) * 4
+      const i10 = x0 < maxX ? i00 + 4 : i00
+      const below = y0 < maxY ? sourceWidth * 4 : 0
+      const o = (y * width + x) * 4
+      for (let channel = 0; channel < 3; channel++) {
+        const top = source[i00 + channel] * (1 - fx) + source[i10 + channel] * fx
+        const bottom =
+          source[i00 + below + channel] * (1 - fx) + source[i10 + below + channel] * fx
+        out[o + channel] = top * (1 - fy) + bottom * fy
+      }
+      out[o + 3] = 255
+    }
+  }
+  return out
 }
 
 /**
- * Perspective-correct a quadrilateral to a rectangle.
- * Splits the quad into two triangles and draws each with an affine transform,
- * which approximates the perspective warp without needing a full homography
- * or external library. Deterministic, no deps, testable.
- *
- * @param source - decoded image source
- * @param quad - 4 points in source pixel coordinates (tl, tr, br, bl)
- * @param targetWidth - output width in pixels
- * @param targetHeight - output height in pixels
+ * Perspective-correct a quadrilateral of `source` (pixel coordinates) into an
+ * upright rectangle using a true projective transform. Large sources are
+ * shrunk first so fine text is averaged rather than skipped.
  */
 export function correctPerspective(
   source: DrawableSource,
   quad: Quad,
   targetWidth: number,
   targetHeight: number,
-  createCanvas: (width: number, height: number) => CanvasLike = defaultCanvasFactory,
+  createCanvas: CanvasFactory = defaultCanvasFactory,
 ): CanvasLike {
+  if (!isConvexQuad(quad)) {
+    throw new ProcessingError(
+      'invalid-input',
+      'The corners overlap or cross. Move each handle to its own corner of the page.',
+    )
+  }
+
+  const xs = [quad.tl.x, quad.tr.x, quad.br.x, quad.bl.x]
+  const ys = [quad.tl.y, quad.tr.y, quad.br.y, quad.bl.y]
+  const x = Math.max(0, Math.floor(Math.min(...xs)))
+  const y = Math.max(0, Math.floor(Math.min(...ys)))
+  const region = {
+    x,
+    y,
+    width: Math.max(1, Math.min(source.width, Math.ceil(Math.max(...xs))) - x),
+    height: Math.max(1, Math.min(source.height, Math.ceil(Math.max(...ys))) - y),
+  }
+
+  const page = estimateQuadSize(quad)
+  const shrink = Math.min(1, Math.max(targetWidth / page.width, targetHeight / page.height) * 1.25)
+  const cropped = flattenToWhite(
+    cropToCanvas(source, region, createCanvas) as unknown as DrawableSource,
+    createCanvas,
+  )
+  const work =
+    shrink < 1
+      ? resizeToCanvas(
+          cropped as unknown as DrawableSource,
+          {
+            width: Math.max(1, Math.round(region.width * shrink)),
+            height: Math.max(1, Math.round(region.height * shrink)),
+          },
+          createCanvas,
+        )
+      : cropped
+
   const canvas = createCanvas(targetWidth, targetHeight)
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return canvas
+  const input = work.getContext('2d')
+  const output = canvas.getContext('2d')
+  if (!input || !output) {
+    throw new ProcessingError('canvas-unavailable', 'A 2D drawing context could not be created.')
+  }
 
-  // Dest rectangle
-  const destTl: Point = { x: 0, y: 0 }
-  const destTr: Point = { x: targetWidth, y: 0 }
-  const destBr: Point = { x: targetWidth, y: targetHeight }
-  const destBl: Point = { x: 0, y: targetHeight }
-
-  // Fill white background (documents are on white)
-  ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, targetWidth, targetHeight)
-
-  // Two triangles: tl-tr-br and tl-br-bl
-  drawTri(ctx, source, [quad.tl, quad.tr, quad.br], [destTl, destTr, destBr])
-  drawTri(ctx, source, [quad.tl, quad.br, quad.bl], [destTl, destBr, destBl])
-
+  const scaleX = work.width / region.width
+  const scaleY = work.height / region.height
+  const local = (point: Point): Point => ({
+    x: (point.x - region.x) * scaleX,
+    y: (point.y - region.y) * scaleY,
+  })
+  const image = output.createImageData(targetWidth, targetHeight)
+  warpPerspective(
+    input.getImageData(0, 0, work.width, work.height).data,
+    work.width,
+    work.height,
+    { tl: local(quad.tl), tr: local(quad.tr), br: local(quad.br), bl: local(quad.bl) },
+    targetWidth,
+    targetHeight,
+    image.data,
+  )
+  output.putImageData(image, 0, 0)
   return canvas
 }
 

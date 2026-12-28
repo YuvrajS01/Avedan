@@ -31,6 +31,8 @@ export interface ImageRequirements {
    * requirement summaries.
    */
   physicalSizeMm?: PixelDimensions
-  /** Scan/print density associated with `physicalSizeMm` (T019). */
+  /** Whiten the paper behind signatures and thumb impressions. */
+  cleanPaper?: boolean
+  /** Print density; recorded in JPEG/PNG exports (D059). */
   dpi?: number
 }

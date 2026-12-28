@@ -36,6 +36,9 @@ export function CameraStep({ onCaptured, onUseUpload }: CameraStepProps) {
   const [status, setStatus] = useState<CameraStatus>(() =>
     isCameraSupported() ? 'starting' : 'unsupported',
   )
+  const mountedRef = useRef(true)
+  /** Front-camera preview behaves like a mirror; the saved photo does not. */
+  const [mirrored, setMirrored] = useState(true)
   const [busy, setBusy] = useState(false)
   const [captureError, setCaptureError] = useState<string | null>(null)
   const [hint, setHint] = useState<GuidanceHint | null>(null)
@@ -49,8 +52,15 @@ export function CameraStep({ onCaptured, onUseUpload }: CameraStepProps) {
   const begin = useCallback(async () => {
     setStatus('starting')
     try {
-      const handle = await startCamera(facingRef.current)
+      const facing = facingRef.current
+      const handle = await startCamera(facing)
+      // Leaving during the permission prompt must not leave the camera on.
+      if (!mountedRef.current) {
+        handle.stop()
+        return
+      }
       handleRef.current = handle
+      setMirrored(facing === 'user')
       setStatus('ready')
     } catch (cause) {
       const kind = describeCameraError(cause)
@@ -61,10 +71,12 @@ export function CameraStep({ onCaptured, onUseUpload }: CameraStepProps) {
   }, [])
 
   useEffect(() => {
+    mountedRef.current = true
     if (isCameraSupported()) {
       begin()
     }
     return () => {
+      mountedRef.current = false
       handleRef.current?.stop()
     }
   }, [begin])
@@ -173,7 +185,7 @@ export function CameraStep({ onCaptured, onUseUpload }: CameraStepProps) {
             frame — the preview stays on this device.
           </p>
           <div className="camera-stage">
-            <video ref={videoRef} autoPlay playsInline muted className="camera-video" />
+            <video ref={videoRef} autoPlay playsInline muted className={mirrored ? 'camera-video is-mirrored' : 'camera-video'} />
             <div className="camera-guide" aria-hidden="true">
               <div className="camera-guide-oval" />
             </div>
@@ -231,9 +243,14 @@ export function CameraStep({ onCaptured, onUseUpload }: CameraStepProps) {
                 <span className="capture-button-core" />
               </span>
             </button>
-            <span className="button button-ghost" style={{ visibility: 'hidden' }} aria-hidden="true">
-              Switch
-            </span>
+            <button
+              type="button"
+              className="button button-ghost"
+              onClick={onUseUpload}
+              disabled={busy}
+            >
+              Cancel
+            </button>
           </div>
         </>
       )}

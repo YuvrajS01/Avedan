@@ -4,12 +4,11 @@ import { resizeToCanvas } from '../../processing/resize'
 import { createCanvasEncoder, optimizeEncoding, type EncodableCanvas } from '../../processing/optimize'
 import { assessCanvasQuality, type QualityCheck } from '../../processing/quality'
 import { assessCanvasBackground, whitenBackground } from '../../processing/background'
+import { flattenToWhite } from '../../processing/flatten'
 import type { Rect } from '../../processing/geometry'
 import type { ImageRequirements, OutputFormat } from '../../domain/requirements/types'
 import type { ProcessedAsset, ProcessedOutputData } from '../../domain/jobs/result'
-import type { AssetOutcome } from '../../domain/jobs/result'
-import type { ValidationResult } from '../../domain/validation/engine'
-import { validateOutput } from '../../domain/validation/engine'
+import { describeOutput, outputFileName, withSessionUrl } from '../shared/output'
 import { processWithOptionalWorker } from '../../workers/client'
 
 export type ProcessedPhoto = ProcessedAsset
@@ -46,7 +45,13 @@ export async function computePhotoOutput(input: {
   profile: ImageRequirements
   fileName: string
 }): Promise<ProcessedOutputData> {
-  const cropped = cropToCanvas(input.source, input.cropRect)
+  const format: OutputFormat = input.profile.format ?? 'jpeg'
+  const rawCrop = cropToCanvas(input.source, input.cropRect)
+  // Transparent pixels would turn black in JPEG; other formats keep them.
+  const cropped =
+    format === 'jpeg' || input.profile.background === 'white'
+      ? flattenToWhite(rawCrop as unknown as DrawableSource)
+      : rawCrop
 
   const target = input.profile.dimensions ?? {
     width: cropped.width,
@@ -64,15 +69,10 @@ export async function computePhotoOutput(input: {
     }
   }
 
-  const format: OutputFormat = input.profile.format ?? 'jpeg'
-
   const optimization = await optimizeEncoding(
-    createCanvasEncoder(resized as unknown as EncodableCanvas, format),
+    createCanvasEncoder(resized as unknown as EncodableCanvas, format, input.profile.dpi),
     { fileSize: input.profile.fileSize },
   )
-
-  const extension = format === 'jpeg' ? 'jpg' : format
-  const baseName = input.fileName.replace(/\.[^.]+$/, '') || 'photo'
 
   // Advisory background hint (T014): plain vs busy backdrop. When whitening
   // was requested, report how well it worked instead of the raw backdrop.
@@ -86,40 +86,33 @@ export async function computePhotoOutput(input: {
         } as const)
       : assessCanvasBackground(resized as unknown as DrawableSource)
 
+  const enlarged =
+    input.cropRect.width < target.width * 0.9 || input.cropRect.height < target.height * 0.9
+
   const advisory: QualityCheck[] = [
+    ...(enlarged
+      ? [
+          {
+            id: 'resolution',
+            label: 'The cropped area is smaller than the required size',
+            status: 'attention',
+            details: `Only ${input.cropRect.width} × ${input.cropRect.height} px were available, so the result may look soft. Zoom out or use a larger photo.`,
+          } as const,
+        ]
+      : []),
     ...(assessCanvasQuality(resized as unknown as DrawableSource) ?? []),
     ...(backgroundCheck ? [backgroundCheck] : []),
   ]
 
-  const width = resized.width
-  const height = resized.height
-
   return {
-    blob: optimization.blob,
-    fileName: `${baseName}-avedan.${extension}`,
-    width,
-    height,
-    format,
-    sizeBytes: optimization.sizeBytes,
-    quality: optimization.quality,
-    outcome: optimization.outcome as AssetOutcome,
-    validation: validateOutput(input.profile, {
-      width,
-      height,
+    ...describeOutput({
+      optimization,
+      size: { width: resized.width, height: resized.height },
       format,
-      sizeBytes: optimization.sizeBytes,
-    }) as ValidationResult,
+      profile: input.profile,
+      fileName: outputFileName(input.fileName, 'photo', format),
+    }),
     advisory,
-  }
-}
-
-function withSessionUrl(data: ProcessedOutputData): ProcessedAsset {
-  return {
-    ...data,
-    url:
-      typeof URL.createObjectURL === 'function'
-        ? URL.createObjectURL(data.blob)
-        : '',
   }
 }
 

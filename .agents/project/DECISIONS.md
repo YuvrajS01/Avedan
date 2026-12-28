@@ -412,3 +412,55 @@ MVP audit findings I1 and I2 closed: signature outputs may scale down within `wi
 **Reason:** Some forms require a scanned document photographed at an angle; generic scanner apps break the privacy-local flow and don't guarantee exact `pixelSize`. A minimal local scan with manual 4-corner fallback (deterministic edge detection deferred, no ML model download per D007) keeps users inside Avedan and reuses `ImageRequirements` for final dimensions, same validation/ZIP path. Two-triangle affine is sufficient for moderate perspective and avoids a homography library or WASM.
 
 **Consequence:** Document scan is now a Power User option alongside Batch; manual corners always work, auto-detection remains future progressive enhancement. 334 tests passing (perspective 4 + DocumentView 5 new, updated App/routes); typecheck/lint/build clean (83 modules, 318 KB JS, 93.6 KB gz), no new deps. V4 Power User tracks (batch photo/sig/thumb + naming + CSV + document) are complete.
+
+## D057 — Real homography replaces the two-triangle document warp (supersedes D056's method)
+
+**Decision:** `correctPerspective` computes the closed-form unit-square → quad projection and resamples with bilinear filtering, shrinking large sources first. Crossed or collapsed corners raise `invalid-input`. Documents now run in the worker (`kind: 'document'`).
+
+**Reason:** Two affine triangles only agree with a projection at the corners. In a real browser, the centre of a page photographed at an angle landed at (0.34, 0.33) of the output instead of (0.5, 0.5), with a visible crease. No dependency was needed for the correct transform.
+
+## D058 — Illustrative presets carry an `illustrative` flag and never look verified (strengthens D019)
+
+**Decision:** Seed examples set `illustrative: true`. They show an "Example only" badge, no "Last verified" date and no "Official source" link. Owner-verified presets omit the flag and keep the freshness badge and link.
+
+**Reason:** Invented values were shown with a green "Verified" badge and links to non-existent `example.gov` pages, contradicting D003/D019.
+
+## D059 — Exports record DPI when a physical size is set (amends D043)
+
+**Decision:** When a physical size and DPI are given, JPEG (JFIF density) and PNG (`pHYs`) exports record that DPI. The bytes are added inside the encoder, so size limits still hold. Validation stays pixel-based; WebP has no density field.
+
+**Reason:** Canvas exports claim 72/96 DPI, so "35 × 45 mm at 300 DPI" files printed at the wrong size and fail portals that read the field.
+
+## D060 — Signature and thumb trimming is relative to local paper brightness
+
+**Decision:** `processing/ink.ts` estimates paper brightness per block and judges ink by contrast against it. Optional "Clean up the paper" divides out shading and whitens paper (default on for signatures, off for thumb impressions). Signature and thumb share one pipeline (`features/shared/inkPipeline.ts`) and one flow (`InkFlow.tsx`). Input is capped at 3000 px on its longest side.
+
+**Reason:** The fixed luminance threshold (245) treated ordinary photographed paper as ink, so nothing was trimmed and the output was a small grey rectangle.
+
+**Limits:** Heuristic. Ruled lines, printed text and page edges inside the photo count as ink.
+
+## D061 — The build enforces offline use and the no-upload promise
+
+**Decision:** `vite.offline.ts` runs at build time. It writes the full asset list and a content hash into `sw.js`, and adds a Content-Security-Policy that only allows same-origin requests. Navigations are network-first; hashed assets are cache-first with `ignoreVary` (hosts sending `Vary: Origin` otherwise hide cached module scripts). Replaces D021's stale-while-revalidate.
+
+**Reason:** The app claimed to work offline after the first load but showed a blank page: the first load's assets were fetched before the worker controlled the page.
+
+**Consequence:** Any future feature needing another origin must change the policy deliberately. The app must be served from the domain root.
+
+## D062 — Requirement settings live in one module, hook and panel
+
+**Decision:** `domain/requirements/settings.ts` (pure), `useRequirements` and `RequirementsPanel` replace five copies. Exact pixels define the crop shape when they disagree with a nominal ratio.
+
+**Reason:** The copies had drifted; for example, choosing a template while a form preset was active had no effect.
+
+## D063 — Reaching a minimum file size by raising quality, never padding
+
+**Decision:** When the normal quality ceiling (0.95) is below `minBytes`, the optimizer searches up to quality 1. If that is still too small, the result is reported as such.
+
+**Reason:** Forms with a 20 KB minimum failed for small photos although a higher-quality encode was within range.
+
+## D064 — Browser tests run against the production build
+
+**Decision:** `npm run test:e2e` drives an installed Chrome through `playwright-core` (dev-only, downloads no browser). CI runs lint, unit tests, build and these checks.
+
+**Reason:** Every defect above passed 334 jsdom tests, which have no canvas pixels, service worker or CSP.

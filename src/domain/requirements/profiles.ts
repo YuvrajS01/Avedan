@@ -29,8 +29,8 @@ export const PHOTO_PROFILES: RequirementProfile[] = [
   {
     id: 'exam-small-jpg',
     label: 'Small exam photo (≤ 50 KB)',
-    description: 'Portrait 3:4 at 200 × 260 px, JPG under 50 KB.',
-    aspectRatio: 3 / 4,
+    description: 'Portrait at 200 × 260 px, JPG under 50 KB.',
+    aspectRatio: 200 / 260,
     dimensions: { width: 200, height: 260 },
     format: 'jpeg',
     fileSize: { maxBytes: 50 * 1024 },
@@ -86,6 +86,37 @@ export const THUMB_PROFILES: RequirementProfile[] = [
 export function findThumbProfile(id: string): RequirementProfile | undefined {
   return THUMB_PROFILES.find((profile) => profile.id === id)
 }
+
+export const DOCUMENT_PROFILES: RequirementProfile[] = [
+  {
+    id: 'document-a4-150',
+    label: 'A4 page, clear text (150 DPI)',
+    description: 'A4 portrait at 1240 × 1754 px, JPG.',
+    dimensions: { width: 1240, height: 1754 },
+    format: 'jpeg',
+    physicalSizeMm: { width: 210, height: 297 },
+    dpi: 150,
+  },
+  {
+    id: 'document-a4-small',
+    label: 'A4 page, small file (≤ 200 KB)',
+    description: 'A4 portrait at 827 × 1169 px, JPG under 200 KB.',
+    dimensions: { width: 827, height: 1169 },
+    format: 'jpeg',
+    physicalSizeMm: { width: 210, height: 297 },
+    dpi: 100,
+    fileSize: { maxBytes: 200 * 1024 },
+  },
+  {
+    id: 'document-a4-landscape',
+    label: 'A4 landscape (150 DPI)',
+    description: 'A4 landscape at 1754 × 1240 px, JPG.',
+    dimensions: { width: 1754, height: 1240 },
+    format: 'jpeg',
+    physicalSizeMm: { width: 297, height: 210 },
+    dpi: 150,
+  },
+]
 
 export function describeRequirements(profile: ImageRequirements): string {
   const parts: string[] = []

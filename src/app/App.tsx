@@ -1,7 +1,11 @@
-import type { ComponentType } from 'react'
+import { useEffect, type ComponentType } from 'react'
+import type { Route } from './routes'
+import { ROUTE_INFO } from './tools'
 import { useHashRoute } from '../hooks/useHashRoute'
 import { NavBar } from '../components/NavBar'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ThemeToggle } from '../components/ThemeToggle'
+import { useStepFocus } from '../hooks/useStepFocus'
 import { HomeView } from '../features/home/HomeView'
 import { PhotoView } from '../features/photo/PhotoView'
 import { SignatureView } from '../features/signature/SignatureView'
@@ -11,7 +15,7 @@ import { BatchView } from '../features/batch/BatchView'
 import { DocumentView } from '../features/document/DocumentView'
 import { FormsView } from '../features/forms/FormsView'
 
-const VIEWS: Record<string, ComponentType> = {
+const VIEWS: Record<Route, ComponentType> = {
   home: HomeView,
   photo: PhotoView,
   signature: SignatureView,
@@ -24,13 +28,27 @@ const VIEWS: Record<string, ComponentType> = {
 
 export function App() {
   const { route, navigate } = useHashRoute()
-  const View = VIEWS[route] ?? HomeView
+  const View = VIEWS[route]
+  useStepFocus(route)
+
+  useEffect(() => {
+    const { title } = ROUTE_INFO[route]
+    document.title = route === 'home' ? `Avedan — ${title}` : `${title} — Avedan`
+  }, [route])
 
   return (
     <div className="app-shell">
-      <aside className="app-sidebar" aria-label="Primary navigation">
+      <button
+        type="button"
+        className="skip-link"
+        // A normal #anchor would be read as a route by the hash router.
+        onClick={() => document.getElementById('main')?.focus()}
+      >
+        Skip to content
+      </button>
+      <div className="app-sidebar">
         <div className="sidebar-top">
-          <a className="brand" href="#/" onClick={() => navigate('home')}>
+          <a className="brand" href="#/">
             <span className="brand-mark" aria-hidden="true">
               A
             </span>
@@ -43,11 +61,13 @@ export function App() {
           <p>Your image stays on this device — nothing is uploaded.</p>
           <p>Avedan works offline after its first load.</p>
         </div>
-      </aside>
+      </div>
 
       <div className="app-main">
-        <main id="main" className="shell-main">
-          <View />
+        <main id="main" className="shell-main" tabIndex={-1}>
+          <ErrorBoundary key={route}>
+            <View />
+          </ErrorBoundary>
         </main>
         <footer className="shell-footer">
           <p>

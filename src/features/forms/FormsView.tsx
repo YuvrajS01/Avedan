@@ -2,19 +2,19 @@ import { useMemo, useState } from 'react'
 import { useHashRoute } from '../../hooks/useHashRoute'
 import {
   FORM_PRESETS,
-  presetFreshness,
   requirementsFromPreset,
 } from '../../domain/presets/registry'
 import { describeRequirements } from '../../domain/requirements/profiles'
+import { assetLabel, requiredAssetKinds } from '../../domain/presets/helpers'
 import type { PresetAssetKind } from '../../domain/presets/schema'
+import type { Route } from '../../app/routes'
+import { PresetBadge, PresetProvenance } from '../../components/PresetContext'
 
-const ASSET_LABEL: Record<PresetAssetKind, string> = {
-  photo: 'Photo',
-  signature: 'Signature',
-  thumbImpression: 'Thumb impression',
+const PREPARE: Record<PresetAssetKind, { route: Route; label: string }> = {
+  photo: { route: 'photo', label: 'Prepare photo' },
+  signature: { route: 'signature', label: 'Prepare signature' },
+  thumbImpression: { route: 'thumb', label: 'Prepare thumb' },
 }
-
-const ASSET_KINDS: PresetAssetKind[] = ['photo', 'signature', 'thumbImpression']
 
 export function FormsView() {
   const { navigate } = useHashRoute()
@@ -35,8 +35,8 @@ export function FormsView() {
     <section className="view" aria-labelledby="forms-title">
       <h1 id="forms-title">Form requirements</h1>
       <p className="lede">
-        Pick a form to prefill the photo, signature and thumb-impression targets.
-        Always confirm against the official source before submitting.
+        Pick a form to fill in its photo, signature and thumb-impression limits.
+        The entries below are examples until real forms are verified.
       </p>
       <label className="field search-field">
         <span>Search forms</span>
@@ -50,88 +50,54 @@ export function FormsView() {
       </label>
       <ul className="preset-list">
         {filtered.map((preset) => {
-          const freshness = presetFreshness(preset)
-          const photoSummary = requirementsFromPreset(preset, 'photo')
-          const signatureSummary = requirementsFromPreset(preset, 'signature')
-          const thumbSummary = requirementsFromPreset(preset, 'thumbImpression')
-          // Data-driven requirement lines (V3): iterate over present asset kinds
-          const requirementLines = ASSET_KINDS.map((kind) => {
-            const req = requirementsFromPreset(preset, kind)
-            if (!req) return null
-            return (
-              <span key={kind} className="preset-line">
-                {ASSET_LABEL[kind]}: {describeRequirements(req)}
-              </span>
-            )
-          })
+          const kinds = requiredAssetKinds(preset)
           return (
-            <li key={preset.id}>
-              <div className="card preset-card">
+            <li key={preset.id} className="card preset-card">
+              <div className="preset-head">
+                <h2 className="preset-name">{preset.name}</h2>
+                <PresetBadge preset={preset} />
+              </div>
+              <span className="action-hint">{preset.authority}</span>
+              {kinds.map((kind) => {
+                const requirements = requirementsFromPreset(preset, kind)
+                return (
+                  requirements && (
+                    <span key={kind} className="preset-line">
+                      {assetLabel(kind)}: {describeRequirements(requirements)}
+                    </span>
+                  )
+                )
+              })}
+              <span className="preset-meta">
+                <PresetProvenance preset={preset} />
+              </span>
+              <div className="preset-actions">
+                {kinds.map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => navigate(PREPARE[kind].route, { presetId: preset.id })}
+                  >
+                    {PREPARE[kind].label}
+                  </button>
+                ))}
                 <button
                   type="button"
-                  className="preset-main"
-                  onClick={() => navigate('photo', { presetId: preset.id })}
+                  className="button button-ghost button-small"
+                  onClick={() => navigate('kit', { presetId: preset.id })}
                 >
-                  <span className="preset-head">
-                    <span className="preset-name">{preset.name}</span>
-                    <span
-                      className={
-                        freshness === 'verified' ? 'badge badge-verified' : 'badge badge-stale'
-                      }
-                    >
-                      {freshness === 'verified' ? 'Verified' : 'Needs re-verification'}
-                    </span>
-                  </span>
-                  <span className="action-hint">{preset.authority}</span>
-                  {requirementLines}
-                  <span className="preset-meta">
-                    Last verified {preset.lastVerified}
-                    {preset.sourceUrl && (
-                      <>
-                        {' · '}
-                        <a href={preset.sourceUrl} target="_blank" rel="noreferrer">
-                          Official source
-                        </a>
-                      </>
-                    )}
-                  </span>
+                  View kit
                 </button>
-                <div className="preset-actions">
+                {preset.photo && (
                   <button
                     type="button"
-                    className="button button-ghost"
-                    onClick={() => navigate('kit', { presetId: preset.id })}
+                    className="button button-ghost button-small"
+                    onClick={() => navigate('batch', { presetId: preset.id })}
                   >
-                    View kit
+                    Batch photos
                   </button>
-                  {photoSummary && (
-                    <button
-                      type="button"
-                      className="button button-ghost"
-                      onClick={() => navigate('batch', { presetId: preset.id })}
-                    >
-                      Batch photos
-                    </button>
-                  )}
-                  {signatureSummary && (
-                    <button
-                      type="button"
-                      className="button button-ghost"
-                      onClick={() => navigate('signature', { presetId: preset.id })}
-                    >
-                      Prepare signature
-                    </button>
-                  )}
-                  {thumbSummary && (
-                    <button
-                      type="button"
-                      className="button button-ghost"
-                      onClick={() => navigate('thumb', { presetId: preset.id })}
-                    >
-                      Prepare thumb
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             </li>
           )

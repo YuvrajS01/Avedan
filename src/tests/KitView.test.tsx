@@ -23,8 +23,10 @@ describe('KitView', () => {
     render(<KitView />)
     expect(screen.getAllByText(preset.name).length).toBeGreaterThan(0)
     expect(screen.getByText(preset.authority)).toBeInTheDocument()
-    expect(screen.getByText(/last verified/i)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /official source/i })).toHaveAttribute('href', preset.sourceUrl)
+    // Illustrative presets must not look verified or link to a fake source.
+    expect(screen.getByText('Example only')).toBeInTheDocument()
+    expect(screen.queryByText(/last verified/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /official source/i })).not.toBeInTheDocument()
     expect(screen.getByText(/technical references only/i)).toBeInTheDocument()
     expect(screen.getByText(/always confirm against the official source/i)).toBeInTheDocument()
     window.location.hash = '#/'
